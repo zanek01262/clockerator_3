@@ -70,8 +70,11 @@
 //         threshold up to 120 dB (plot and meter cover the mic's full range)
 //   3.3.0 Delete one chime event from the events list (its log rows and
 //         its recording)
+//   3.3.1 Optional firmware-update password (Device panel); dashboard no
+//         longer waits for web fonts; WiFi modem sleep off; "last strike"
+//         fix after deleting an event; version shown in the page header
 #define PRODUCT_NAME "Clockerator"
-#define FW_VERSION   "3.3.0"
+#define FW_VERSION   "3.3.1"
 
 // ---------- SoftAP provisioning ----------
 #define AP_SSID  "Clockerator-Setup"
@@ -117,7 +120,12 @@ static const IPAddress AP_IP(192, 168, 4, 1);
 
 // ---------- Identity / OTA ----------
 #define MDNS_HOSTNAME "clockerator"   // http://clockerator.local
-// #define OTA_PASSWORD "change-me"   // uncomment to password OTA flashes
+// Firmware updates over the network (/update in a browser, or the Arduino
+// IDE's network port) can be password-protected from the dashboard's Device
+// panel; the password is kept with the settings. /update then asks for
+// this user name and the password.
+#define UPD_USER      "admin"
+#define OTA_PORT      8266            // Arduino IDE network uploads (espota)
 
 // ---------- Storage ----------
 // Onboard flash (LittleFS) holds only the settings.
@@ -126,7 +134,7 @@ static const IPAddress AP_IP(192, 168, 4, 1);
 // straight off the card, plus the chime recordings:
 //   /chimes/2026-10.csv               one row per strike, one file per month
 //   /events/2026-10.csv               one row per chime event (a run of strikes)
-//   /recordings/2026-10/2026-10-31_07-00-01.wav   audio of each chime event
+//   /recordings/2026-10-31/07-00-01.wav   audio of each chime event, a folder per day
 //   /levels/2026-10/2026-10-31.csv    sound level every second, one file per day
 //   /system.csv                       boots, time sync, WiFi drops, card events
 #define SD_CHIME_DIR         "/chimes"

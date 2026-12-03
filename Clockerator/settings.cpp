@@ -46,6 +46,7 @@ static void applyDefaults() {
   settings.recEnabled    = DEF_REC_ENABLED;
   settings.recMaxSec     = DEF_REC_MAX_S;
   settings.eventGapSec   = DEF_EVENT_GAP_S;
+  settings.updPass       = "";
 }
 
 // ---- tiny extractors -------------------------------------------------
@@ -140,6 +141,7 @@ void loadSettings() {
   if (findValue(src, "recEnabled", v))   settings.recEnabled    = (uint8_t)v.toInt();
   if (findValue(src, "recMaxSec", v))    settings.recMaxSec     = (uint16_t)v.toInt();
   if (findValue(src, "eventGapSec", v))  settings.eventGapSec   = (uint8_t)v.toInt();
+  if (findValue(src, "updPass", v))      settings.updPass       = v;
   if (settings.micChannel > 2) settings.micChannel = 0;
   if (settings.levelSec > 60)  settings.levelSec   = DEF_LEVEL_SEC;
   if (!(settings.threshold > 0.0f)) settings.threshold = DEF_THRESHOLD;
@@ -174,7 +176,8 @@ bool saveSettings() {
   f.print(F("  \"levelSec\":"));       f.print(settings.levelSec);             f.print(F(",\n"));
   f.print(F("  \"recEnabled\":"));     f.print(settings.recEnabled);           f.print(F(",\n"));
   f.print(F("  \"recMaxSec\":"));      f.print(settings.recMaxSec);            f.print(F(",\n"));
-  f.print(F("  \"eventGapSec\":"));    f.print(settings.eventGapSec);          f.print(F("\n"));
+  f.print(F("  \"eventGapSec\":"));    f.print(settings.eventGapSec);          f.print(F(",\n"));
+  f.print(F("  \"updPass\":\""));      f.print(jsonEscape(settings.updPass));  f.print(F("\"\n"));
   f.print(F("}\n"));
   f.close();
   return true;

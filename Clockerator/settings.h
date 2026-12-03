@@ -22,6 +22,7 @@ struct Settings {
   uint8_t  recEnabled;      // 1 = record a WAV clip of every chime event
   uint16_t recMaxSec;       // longest clip, seconds
   uint8_t  eventGapSec;     // quiet time that ends a chime event, seconds
+  String   updPass;         // firmware-update password, "" = none (/update and IDE uploads)
 };
 
 extern Settings settings;

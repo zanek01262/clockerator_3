@@ -91,9 +91,12 @@ the Microphone panel ever says "no data", check that first.
   SdFat all ship with the ESP8266 core.
 - **Compile check (CLI):**
   `arduino-cli compile --fqbn esp8266:esp8266:d1_mini:eesz=4M2M Clockerator`
-  → 0 warnings at `--warnings all`; RAM 54,656 / 80,192 bytes; flash 46 %.
+  → 0 warnings at `--warnings all`; RAM 56,352 / 80,192 bytes; flash 50 %
+  (3.3.1, 160 MHz).
 - **Upload:** USB, or `http://clockerator.local/update` with a `.bin` from
   Sketch → Export Compiled Binary, or IDE OTA (network port `clockerator`).
+  Both ask for the **update password** once one is set (Device panel; user
+  `admin` for `/update`).
 - **After flashing any UI change, hard-refresh the browser (Ctrl+Shift+R).**
 
 ### Setup flow
@@ -263,6 +266,19 @@ still recording. Refused for the event in progress and events without a time
 `/api/events` `delMsg`, and an `event_deleted` row in `system.csv`. An event
 longer than `recMaxSec` continues into clips no event names; those stay.
 
+**Network (3.3.1):** `WiFi.setSleepMode(WIFI_NONE_SLEEP)` in STA mode: with
+modem sleep a request could wait 100+ ms for the radio, which made the live
+plot stutter (~50 mA more; the device is mains-powered). The **update
+password** (`settings.updPass`, in `config.json`) guards `/update` (basic auth,
+user `UPD_USER` = `admin`, via `httpUpdater.updateCredentials()`, takes effect
+at once) and ArduinoOTA. ArduinoOTA only accepts a password while it has none,
+so setting a first one restarts it (`end()` / `setPassword()` / `begin(false)`);
+a changed or removed one reaches IDE uploads at the next restart, the old one
+holding meanwhile. ArduinoOTA starts with `begin(false)` and the sketch
+announces it (`MDNS.enableArduino`), because `ArduinoOTA.end()` would
+otherwise stop mDNS too. Forgotten password: USB upload with "Erase Flash:
+All Flash Contents".
+
 **Plot range (3.2.0):** the 25 ms scope ring stores dB × 100 per bin (was
 Pa × 10000, which capped at 6.55 Pa = 110 dB); `/api/history` values are
 32-bit. Both now cover the mic's full ~123 dB, so a 120 dB threshold plots.
@@ -296,7 +312,8 @@ Pa × 10000, which capped at 6.55 Pa = 110 dB); `/api/history` values are
 | `/api/sd/bench` | POST | 256 KB write/read speed test |
 | `/api/sd/files[?m=YYYY-MM]` | GET | CSV listing |
 | `/api/sd/get?f=<path>[&dl=1]` | GET | a file; WAV inline with Range support (Safari needs it) |
-| `/api/reset` | **POST** | forget WiFi, reboot to setup (was GET before) |
+| `/api/reset` | **POST** | forget WiFi, reboot to setup (was GET before); keeps the update password |
+| `/api/updpass` | POST | `old`, `new` (body; `new` = "" removes): firmware-update password. Needs the `X-Clockerator` header and, once one is set, the current password. Returns `set`, `ide` (0 = IDE uploads switch at the next restart). `/api/config` GET shows only `updPass`: 0/1 |
 | `/update` | GET/POST | browser firmware upload |
 
 AP mode: `/`, `/scan`, `/rescan`, `/save`.
@@ -318,6 +335,9 @@ AP mode: `/`, `/scan`, `/rescan`, `/save`.
   3.3.0: ✕ on an event (confirm text, row removed, "Deleting from the SD
   card…" then the device's result, a refused delete puts the row back, an
   event from Load history), phone width.
+  3.3.1: update password (first set, too short, wrong current password,
+  change, remove, a request without the `X-Clockerator` header refused),
+  version badge, phone width.
 - Single-event delete: a Python mirror of the sector-buffered row filter
   (`delPump` / `delLine` / `rowGoes`) is byte-exact against a plain line
   filter on a month of real-looking rows and 400 random files (CRLF, lines
@@ -353,7 +373,10 @@ and written once, sector by sector).
 2. **I2S input pins are fixed** (GPIO12/13/14) and are also the HSPI pins.
 3. **Blocking WiFi scans drop AP clients** — scan before raising the AP.
 4. **Never `delay()`/`ESP.restart()` inside an HTTP handler** — defer to loop.
-5. **No external resources on the AP setup page.**
+5. **No external resources on the AP setup page.** On the dashboard they
+   must not block rendering: the Google Fonts stylesheet loads with
+   `media="print" onload="this.media='all'"` (3.3.1), because with the
+   internet down a plain stylesheet link held the page blank until it timed out.
 6. **Anything that blocks loop() > ~20 ms loses audio** — service the mic.
 7. **String concat in hot paths fragments the heap.**
 8. **A cached page looks like a frozen device** — hard-refresh after flashing.
@@ -367,15 +390,26 @@ and written once, sector by sector).
 
 ## 11. Known open items
 
-- `/update` has no password unless `OTA_PASSWORD` is set in `config.h`.
-- `saveSettings()` truncates then rewrites `config.json`; a power cut mid-save
-  can lose settings (device falls back to setup mode).
+- No update password by default (set one in the Device panel). The other
+  POST routes (Delete all data, delete event, config, Reset WiFi) take no
+  `X-Clockerator` check yet, so another web page open in a browser on the
+  LAN could send them. The setup network `Clockerator-Setup` is open.
+- Nothing is detected in setup (AP) mode, and nothing is logged or recorded
+  until NTP time is valid: after a power cut, the minutes the router takes to
+  come back are lost.
+- No free-space check: a full card stops recording and logging.
+- A strike during a long blocking request (whole-history CSV/Excel export, a
+  WAV download) gets no pitch: it is measured only in `soundUpdate()` and the
+  audio ring holds ~0.4 s.
+- `config.json` rewrites are safe: LittleFS is copy-on-write and commits a
+  file at close, so a power cut mid-save leaves the previous settings.
 - Westminster quarter melodies: notes ~0.5 s apart are partly swallowed by the
   1200 ms refractory, and a quarter + hour strike form one event, so an
   event's strike count isn't the hour then.
 - A recording started while the SD speed test runs loses its pre-roll.
 - The device deletes nothing on its own: the card only shrinks via **Delete
-  all data** (everything at once). No age-based cleanup or per-file delete.
+  all data** (everything at once) or ✕ on one event (3.3.0). No age-based
+  cleanup.
 - **Upgrade path** if bit-banged SD proves too slow: a LOLIN C3 mini
   (ESP32-C3) fits D1-mini shields and can put I2S (with 64 clocks) and
   hardware SPI on any pins — but the pin labels differ, so the wiring needs

@@ -172,7 +172,11 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13.5' fill='%23231b15' stroke='%23c9a227' stroke-width='3'/%3E%3Cpath d='M16 8.5V16l5 3.5' stroke='%23f2e8d9' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <meta name="theme-color" content="#191310">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<!-- Web fonts load without holding up the page (media=print, then all):
+     with WiFi up but the internet down, a plain stylesheet link stops the
+     page from drawing until the font request times out. Until they arrive,
+     or if they never do, the fallback fonts in --display/--body/--mono show. -->
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
   /* ---- Brass & Walnut theme ----
      Palette drawn from a longcase clock's case: walnut body, aged brass
@@ -282,6 +286,11 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
     color:var(--ink); font-family:var(--body); font-size:13.5px; padding:8px 11px;
     outline:none; cursor:pointer; transition:border-color .15s}
   select:focus{border-color:var(--accent)}
+  .pw input{flex:1 1 130px; min-width:0; background:var(--panel2); border:1px solid var(--line);
+    border-radius:9px; color:var(--ink); font-family:var(--body); font-size:13.5px; padding:8px 11px;
+    outline:none; transition:border-color .15s}
+  .pw input:focus{border-color:var(--accent)}
+  .pw input[hidden]{display:none}
   .toggle-label{font-size:11px; letter-spacing:.05em; text-transform:uppercase;
     color:var(--faint); font-weight:600; margin-left:auto}
   .saved{font-size:13px; color:var(--good); opacity:0; transition:opacity .3s; font-weight:600}
@@ -350,6 +359,7 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
 
   h1 .ver{font-family:var(--mono); font-size:12px; font-weight:500; color:var(--accent);
     border:1px solid var(--accent-dim); border-radius:20px; padding:2px 9px; letter-spacing:.04em}
+  h1 .ver:empty{display:none}
   .rec.live{color:#f0a8a3; border-color:rgba(193,84,60,.6)}
   .rec.live::before{animation:pulse 1s infinite}
 
@@ -407,7 +417,7 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
 <div class="topbar"></div>
 <div class="wrap">
   <header>
-    <h1>Clockerator <span class="ver">3.0</span></h1>
+    <h1>Clockerator <span class="ver" id="ver"></span></h1>
     <div class="hdr-r">
       <span class="rec" id="rec" data-help="tt:Logging|Green when chimes and levels are being saved to the SD card; red-pulsing while a chime is being recorded as sound. Red means nothing is being saved: no card, a card error, or no network time yet.">SD</span>
       <button class="btn" id="helpToggle" title="Explain controls">? Help</button>
@@ -633,6 +643,15 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
           <span class="hk" id="tzNow"></span>
           <span class="saved" id="tzSaved">saved &#10003;</span>
         </div>
+        <form class="ctl pw" id="upForm" style="margin:0 0 6px;flex-wrap:wrap" data-help="tt:Update password|Protects firmware updates over the network: Update firmware then asks you to sign in as admin with this password, and Arduino IDE network uploads ask for it too. Without one, anyone on your network can install firmware. Forgot it? Erase the flash over USB (Arduino IDE: Tools &gt; Erase Flash: All Flash Contents); that also forgets the WiFi.">
+          <label>Update password</label>
+          <input type="text" name="username" value="admin" autocomplete="username" hidden>
+          <input type="password" id="upOld" placeholder="current password" autocomplete="current-password" aria-label="Current update password" hidden>
+          <input type="password" id="upNew" placeholder="new password" autocomplete="new-password" aria-label="New update password">
+          <button class="btn sm" id="upSave">Save</button>
+          <span class="hk" id="upSt"></span>
+        </form>
+        <div class="hk" id="upInfo" style="margin:0 0 14px" aria-live="polite"></div>
         <div class="actions">
           <a class="btn" href="/update" target="_blank" data-help="tt:Firmware update|Upload a compiled .bin straight from the browser. This bypasses the Arduino IDE, espota and mDNS entirely &mdash; use Sketch &gt; Export Compiled Binary, then drop the file here.">Update firmware</a>
           <button class="btn danger" id="wipe" data-help="tt:Delete all data|Permanently deletes every chime log, event, sound-level file, the system log and all recordings on the SD card, and resets the strike count and the events list. Settings, WiFi and the learned chime are kept. Use it to start fresh, e.g. after setting up.">Delete all data</button>
@@ -951,6 +970,7 @@ async function poll(){
       lastEvents=s.events;lastEvStrikes=s.evStrikes;pollEvents();
     }
     $('fw').textContent='firmware '+s.fw+(s.heap?' · '+Math.round(s.heap/1024)+' KB free':'');
+    $('ver').textContent=String(s.fw||'').split('.').slice(0,2).join('.');   // "3.3"
   }catch(e){
     if(++pollFails>=3){                      // ~1 s of failures: say so
       const rec=$('rec');rec.className='rec off';rec.textContent='No connection';
@@ -1012,7 +1032,32 @@ fetch('/api/config').then(r=>r.json()).then(c=>{
   $('micCh').value=String(c.micChannel||0);
   $('lvlSec').value=String(c.levelSec);
   showTz(c);
+  showUp(c.updPass);
 });
+// ---- firmware-update password ----
+let upSet=false;
+function showUp(set){
+  upSet=!!set;$('upOld').hidden=!upSet;
+  $('upNew').placeholder=upSet?'new password (blank = remove)':'new password';
+  $('upSt').textContent=upSet?'set':'none';
+}
+$('upForm').onsubmit=async e=>{
+  e.preventDefault();
+  const o=$('upOld').value,n=$('upNew').value,info=$('upInfo');
+  if(!n&&!upSet){info.textContent='Type a password first (4 to 32 characters).';return;}
+  if(!n&&!confirm('Remove the update password?\n\nAnyone on your network could then install firmware.'))return;
+  info.textContent='Saving…';
+  try{
+    // X-Clockerator: the device only takes this from its own page.
+    const j=await (await fetch('/api/updpass',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Clockerator':'1'},
+      body:'old='+encodeURIComponent(o)+'&new='+encodeURIComponent(n)})).json();
+    if(!j.ok){info.textContent='Not saved: '+j.err+'.';return;}
+    $('upOld').value='';$('upNew').value='';showUp(j.set);
+    info.textContent=j.set?'Saved. Update firmware now asks you to sign in as admin with it.'+
+        (j.ide?'':' Arduino IDE network uploads switch to it after the next restart; until then they need the old one.')
+      :'Removed.'+(j.ide?'':' Arduino IDE network uploads still need the old one until the next restart.');
+  }catch(x){info.textContent='Could not reach the device.';}
+};
 $('apply').onclick=()=>{
   const p=paOf(+thr.value);
   postCfg('threshold='+p.toFixed(4)+'&refractoryMs='+ref.value+'&riseDb='+rise.value).then(()=>{

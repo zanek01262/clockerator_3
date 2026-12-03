@@ -274,7 +274,13 @@ needed.
    - **CPU Frequency:** 160 MHz (recommended; 80 MHz works)
 4. Upload over USB. Later updates can go over WiFi: browse to
    `http://clockerator.local/update` and upload the `.bin` from
-   *Sketch → Export Compiled Binary*.
+   *Sketch → Export Compiled Binary*, or one from the
+   [releases page](https://github.com/zanek01262/clockerator_3/releases).
+   Without a password anyone on your network can do that, so set one under
+   **Device → Update password**. Update firmware then asks you to sign in as
+   `admin` with it, and Arduino IDE network uploads ask for it too. Forgot it?
+   Upload over USB with *Tools → Erase Flash: All Flash Contents* (this also
+   forgets the WiFi).
 5. **WiFi setup:** on first boot the board makes an open network called
    **`Clockerator-Setup`**. Join it, open **http://192.168.4.1**, pick your
    network and enter the password. (iPhone: turn off cellular data while doing

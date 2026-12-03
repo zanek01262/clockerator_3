@@ -68,6 +68,11 @@ DNSServer        dnsServer;
 bool   apMode          = false;
 String scanResultsJson = "[]";   // cached network scan for the splash UI
 
+// The password Arduino IDE network uploads currently need ("" = none).
+// ArduinoOTA only accepts a password while it has none, so a changed or
+// removed one reaches it at the next restart (see handleUpdPass).
+static String g_otaPass;
+
 // Deferred reboot: handlers set this instead of calling ESP.restart()
 // directly, so the HTTP response fully flushes before we go down.
 // (Hard-won lesson from a prior revision — don't block/reset in handlers.)
@@ -240,15 +245,16 @@ static void handleConfigGet() {
     localtime_r(&now, &tmv);
     strftime(lt, sizeof(lt), "%Y-%m-%d %H:%M %Z", &tmv);
   }
-  char b[420];
+  char b[440];
   snprintf_P(b, sizeof(b), PSTR(
     "{\"threshold\":%.4f,\"refractoryMs\":%lu,\"riseDb\":%.1f,\"tzOffset\":%.2f,\"tz\":\"%s\","
     "\"localTime\":\"%s\",\"micChannel\":%u,\"levelSec\":%u,"
-    "\"recEnabled\":%u,\"recMaxSec\":%u,\"eventGapSec\":%u}"),
+    "\"recEnabled\":%u,\"recMaxSec\":%u,\"eventGapSec\":%u,\"updPass\":%u}"),
     (double)settings.threshold, (unsigned long)settings.refractoryMs, (double)settings.riseDb,
     (double)settings.tzOffsetHours, settings.tz.c_str(),   // tzValid(): no quotes
     lt, (unsigned)settings.micChannel, (unsigned)settings.levelSec,
-    (unsigned)settings.recEnabled, (unsigned)settings.recMaxSec, (unsigned)settings.eventGapSec);
+    (unsigned)settings.recEnabled, (unsigned)settings.recMaxSec, (unsigned)settings.eventGapSec,
+    settings.updPass.length() ? 1u : 0u);                 // whether one is set, never the password
   server.send(200, "application/json", b);
 }
 
@@ -625,12 +631,15 @@ static void handleEventDelete() {
   bool inRam = eventsForget(t, (uint16_t)ms, e);
   if (inRam) {
     soundForgetStrikes(e.strikes);
-    // It held the newest strike: show the event before it as the last one.
+    // It held the newest strike: show the newest event before it that has a
+    // time as the last one (one from before NTP time has none to show).
     uint32_t last = soundGetState().lastChimeEpoch;
     if (last >= e.sec && last <= e.sec + e.durDs / 10 + 2) {
       ChimeEvent p;
-      if (eventsRecentAt(0, p)) soundSetLastChime(p.sec + p.durDs / 10, p.maxDb10 / 10.0f, p.pitch10 / 10.0f);
-      else                      soundSetLastChime(0, 0, 0);
+      uint8_t i = 0;
+      while (eventsRecentAt(i, p) && p.sec < NTP_MIN_EPOCH) i++;
+      if (i < eventsRecentCount()) soundSetLastChime(p.sec + p.durDs / 10, p.maxDb10 / 10.0f, p.pitch10 / 10.0f);
+      else                         soundSetLastChime(0, 0, 0);
     }
   }
   bool card = sdDeleteEvent((uint64_t)t * 1000ULL + (uint64_t)ms, inRam ? &e : nullptr);
@@ -640,6 +649,47 @@ static void handleEventDelete() {
     return;
   }
   server.send(200, "application/json", card ? "{\"ok\":1,\"card\":1}" : "{\"ok\":1,\"card\":0}");
+}
+
+// Firmware-update password (Device panel): POST old=<current>&new=<new>,
+// new = "" removes it. Changing or removing one needs the current one. The
+// X-Clockerator header can only come from the dashboard: another web page
+// open in the browser can't add it without a CORS preflight, which this
+// server never grants, so it can't set a password either.
+static void handleUpdPass() {
+  const char* err = nullptr;
+  String oldP = server.arg("old"), newP = server.arg("new");
+  if (!server.hasHeader("X-Clockerator"))
+    err = "refused";
+  else if (settings.updPass.length() && oldP != settings.updPass)
+    err = "the current password is wrong";
+  else if (newP.length() && (newP.length() < 4 || newP.length() > 32))
+    err = "use 4 to 32 characters";
+  for (size_t i = 0; !err && i < newP.length(); i++)
+    if (newP[i] < 32 || newP[i] > 126) err = "use letters, digits and punctuation only";
+  if (!err) {
+    String prev = settings.updPass;
+    settings.updPass = newP;
+    if (!saveSettings()) { settings.updPass = prev; err = "could not save it"; }
+  }
+  if (err) {
+    char b[100];
+    snprintf(b, sizeof(b), "{\"ok\":0,\"err\":\"%s\"}", err);
+    server.send(200, "application/json", b);
+    return;
+  }
+  httpUpdater.updateCredentials(newP.length() ? UPD_USER : "", newP);
+  if (!g_otaPass.length() && newP.length()) {   // IDE uploads were open: close them now
+    ArduinoOTA.end();
+    ArduinoOTA.setPassword(newP.c_str());
+    ArduinoOTA.begin(false);
+    g_otaPass = newP;
+  }
+  sdQueueSystem("update_password", newP.length() ? "set" : "removed");
+  char b[48];
+  snprintf(b, sizeof(b), "{\"ok\":1,\"set\":%d,\"ide\":%d}", newP.length() ? 1 : 0,
+           g_otaPass == newP ? 1 : 0);    // ide 0: IDE uploads switch at the next restart
+  server.send(200, "application/json", b);
 }
 
 // "Check now" on the SD panel: mount a card that was just inserted instead
@@ -747,6 +797,10 @@ static void apRetrySavedNetwork() {
 static bool startSTAMode() {
   apMode = false;
   WiFi.mode(WIFI_STA);
+  // No modem sleep: with it the radio dozes between beacons, so a request
+  // can wait 100+ ms to be heard and the live plot stutters. The device is
+  // mains-powered; staying awake costs ~50 mA.
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
 #ifdef USE_STATIC_IP
   WiFi.config(STATIC_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS);
 #endif
@@ -790,28 +844,31 @@ static bool startSTAMode() {
   server.on("/api/sd/files",     handleSdFiles);
   server.on("/api/sd/get",       handleSdGet);
   server.on("/api/reset",        HTTP_POST, handleReset);
+  server.on("/api/updpass",      HTTP_POST, handleUpdPass);
   server.onNotFound(handleNotFound);
   // Audio players ask for byte ranges; the server drops headers it wasn't
-  // told to keep.
-  server.collectHeaders("Range");
+  // told to keep. X-Clockerator marks requests from the dashboard itself.
+  server.collectHeaders("Range", "X-Clockerator");
 
   // Browser OTA at /update — register before begin() so the routes exist.
-#ifdef OTA_PASSWORD
-  httpUpdater.setup(&server, "/update", "admin", OTA_PASSWORD);
-#else
-  httpUpdater.setup(&server, "/update");
-#endif
+  // With an update password it asks for UPD_USER + the password.
+  httpUpdater.setup(&server, "/update", settings.updPass.length() ? UPD_USER : "", settings.updPass);
   server.begin();
 
-  // mDNS: dashboard reachable at http://MDNS_HOSTNAME.local
-  if (MDNS.begin(MDNS_HOSTNAME)) MDNS.addService("http", "tcp", 80);
-
-  // OTA: wireless reflash (device may end up sealed inside the clock case)
+  // OTA: wireless reflash (device may end up sealed inside the clock case).
+  // Started without its own mDNS so that restarting it (handleUpdPass) can't
+  // take clockerator.local down with it; the IDE finds it through ours.
   ArduinoOTA.setHostname(MDNS_HOSTNAME);
-#ifdef OTA_PASSWORD
-  ArduinoOTA.setPassword(OTA_PASSWORD);
-#endif
-  ArduinoOTA.begin();
+  ArduinoOTA.setPort(OTA_PORT);
+  if (settings.updPass.length()) ArduinoOTA.setPassword(settings.updPass.c_str());
+  g_otaPass = settings.updPass;
+  ArduinoOTA.begin(false);
+
+  // mDNS: dashboard reachable at http://MDNS_HOSTNAME.local
+  if (MDNS.begin(MDNS_HOSTNAME)) {
+    MDNS.addService("http", "tcp", 80);
+    MDNS.enableArduino(OTA_PORT, g_otaPass.length() > 0);
+  }
 
   Serial.print(F("[WiFi] connected. Dashboard: http://"));
   Serial.print(WiFi.localIP());
