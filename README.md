@@ -7,14 +7,16 @@ INMP441 digital microphone and a microSD card listens to the clock. It does the 
 - groups strikes into **chime events**, e.g. "7 strikes at 07:00:01";
 - **records every chime as a WAV file** and plays it back on its web dashboard;
 - shows a live spectrum and spectrogram of what the microphone hears;
-- logs the room's sound level every second, in CSV files that open in Excel.
+- logs the room's sound level every second, in CSV files that open in Excel;
+- follows the clock's **ticking**: how many seconds a day it gains or loses,
+  whether it is **in beat**, and when it **stops** (see [The Clock panel](#the-clock-panel)).
 
 ![Wiring diagram](Clockerator/wiring_diagram.svg)
 
-> **Status:** the firmware (3.0.0) compiles cleanly and its dashboard and
-> signal processing were tested off-device, but it has **not yet run on the
-> real board**. Follow the [bring-up checklist](#first-power-up-checklist) the
-> first time.
+> **Status:** chime monitoring has run on the real board since 3.0.0. The
+> Clock panel (3.4.0) was tested on simulated clock audio but has **not yet
+> run on the real board**. Follow the [bring-up checklist](#first-power-up-checklist)
+> the first time.
 
 ---
 
@@ -29,6 +31,7 @@ INMP441 digital microphone and a microSD card listens to the clock. It does the 
 - [Placing it in the clock](#placing-it-in-the-clock)
 - [Software setup](#software-setup)
 - [First power-up checklist](#first-power-up-checklist)
+- [The Clock panel](#the-clock-panel)
 - [Status LED](#status-led)
 - [Files on the SD card](#files-on-the-sd-card)
 - [Troubleshooting](#troubleshooting)
@@ -247,8 +250,10 @@ Wiring diagram source: [`Clockerator/wiring_diagram.svg`](Clockerator/wiring_dia
   over room noise, but don't let a strike clip (the dashboard warns of clipping
   near 120 dB SPL).
 - **Don't let the mic touch the case or the movement.** Wood and metal carry
-  the tick and every bump straight into it. Hang it on its wires, or mount it
-  in soft foam or a rubber grommet.
+  every bump straight into it. Hang it on its wires, or mount it in soft foam
+  or a rubber grommet. The ticks carry through the air well enough for the
+  [Clock panel](#the-clock-panel); if they read under about 6 dB there, move
+  the mic a little closer to the movement.
 - Keep the D1 mini where **WiFi** reaches; a wooden case is usually fine.
 - Leave the **SD card** reachable, and the **LED** visible if you want to see
   the status codes.
@@ -314,9 +319,54 @@ Stop at each step until it passes.
    press **Learn chime** and let the clock strike, or play a recorded event
    under *Chime events* and press **Learn chime from this**. Then turn the
    **Tone filter** on.
-8. Once it's tuned, **Device → Delete all data** clears the test strikes and
+8. **Clock panel:** within about half a minute of start-up it should say
+   **Ticking**. If it stays on *Listening for ticks*, check **Beat** (1 s for
+   a long-case clock) and the tick level it reports (see
+   [The Clock panel](#the-clock-panel)).
+9. Once it's tuned, **Device → Delete all data** clears the test strikes and
    recordings so the logs start clean. Settings, WiFi and the learned chime
    are kept.
+
+---
+
+## The Clock panel
+
+The microphone hears the escapement tick and tock. The Clock panel times
+every tick to about a tenth of a millisecond and works out:
+
+| Reading | Meaning |
+|---|---|
+| **Rate now** | seconds a day the clock gains (+, fast) or loses (−, slow), over the last 10 minutes. Shows 3 minutes after the ticks are found. |
+| **Over the day** | the same over up to the last 24 hours, including the day/night temperature swing. Shows after half an hour. |
+| **Beat** | how much longer the gap from tick to tock is than from tock to tick (the tick is the louder one). Within about 1 % of the beat counts as *in beat*. |
+| **Tick** | how far the ticks rise above the room's background. Under about 6 dB they get lost in noise. |
+| **Timing plot** | each beat of the last two minutes, early or late against a perfect clock. Sloping down = gaining, up = losing, flat = on time. Two rows = tick and tock; the gap between them is the beat difference. |
+| **gained** | seconds gained (or lost) since the ticks were found. |
+| **board clock** | the device's own crystal can be off by up to ~2 s a day. It is checked against internet time every hour, and the rates are corrected once it has been measured over 2 hours (better after a day). The result is kept for the next start-up. |
+
+**Set Beat to your clock's** (the time from tick to tock). A long-case clock
+with a seconds pendulum, about 1 m long, beats once a second, which is the
+default. Ticks are only looked for near this beat (or twice it, when only one
+of tick and tock can be heard), so the panel won't find a clock with a
+different beat until it is set.
+
+**Regulating:** move the pendulum bob a little (lower = slower, higher =
+faster), wait 10 minutes, and read **Rate now** again. Touching the pendulum
+upsets the timing for a few minutes, so wait for the plot to settle first.
+
+**Stops:** when the ticking stops for 10 seconds in an otherwise quiet room,
+the panel shows **Stopped** with the time of the last tick, and
+`clock_stopped` goes into `/system.csv`. When it starts again, `clock_started`.
+Ticks drowned out by a chime, talking or a vacuum cleaner don't count as a
+stop: the panel waits them out.
+
+Good to know:
+- Another ticking clock in the same room can be picked up instead, if it is
+  louder and beats at the same rate.
+- **Sensitivity** (in the panel) is how far above the background a sound must
+  rise to be taken as a tick. Lower it for quiet ticks; sounds out of step
+  with the clock are ignored anyway.
+- **Ticks off** stops the tick log and frees a little memory.
 
 ---
 
@@ -345,7 +395,8 @@ and the dashboard can also export them as `.xlsx`.
 | `/events/YYYY-MM.csv` | one row per chime event: time, strikes, duration, loudest dB, pitch, recording file |
 | `/recordings/YYYY-MM-DD/HH-MM-SS.wav` | sound of each chime event (16-bit mono, 10 kHz, ~20 KB/s). Test clips end in `_test`. |
 | `/levels/YYYY-MM/YYYY-MM-DD.csv` | loudest and average sound level, every second |
-| `/system.csv` | boots, card mounts, WiFi drops, microphone status |
+| `/ticks/YYYY-MM.csv` | one row a minute while the clock ticks: beats heard and missed, rate (s/day, last 10 min), beat (s), tick−tock difference (ms), steadiness (ms), tick level (dB), seconds gained since the ticks were found |
+| `/system.csv` | boots, card mounts, WiFi drops, microphone status, the clock stopping and starting |
 
 Recordings take roughly 10–40 MB a day, depending on how often the clock
 chimes, so a 32 GB card lasts years. The device only deletes files when you
@@ -385,6 +436,9 @@ meanwhile and written once the card is found.
 | Board won't boot or upload with the modules attached | something holding a boot pin | D3/D4 must be HIGH and D8 LOW at boot. Check nothing extra is on D3/D4/D8 and that `MISO` isn't on them. |
 | Chimes counted twice | a ringing strike re-triggering | Raise **Onset rise** or **Refractory** in *Detection tuning*. |
 | Soft strikes missed | threshold or rise too strict | Lower **Threshold**, then **Onset rise**. |
+| Clock panel stays on **Listening for ticks** | wrong beat set, or ticks too quiet | Set **Beat** to your clock's. The panel shows how many sounds it hears and the loudest: lower **Sensitivity**, or move the mic closer to the movement. |
+| Clock panel: **Beat "?"** | only one of tick and tock is heard | The rate still works. Move the mic for the beat. |
+| Rate jumps around | a noisy room, or the pendulum was just touched | Watch **Over the day**; give it a few minutes after touching the clock. |
 | `clockerator.local` doesn't open | mDNS not supported (some Android phones) | Use the IP address from the serial monitor or your router. |
 | The page looks frozen after a firmware update | cached old page | Hard-refresh (Ctrl+Shift+R). |
 
@@ -402,6 +456,7 @@ Clockerator/              the Arduino sketch (open Clockerator.ino)
   analysis.*              FFT: strike pitch, live spectrum, tone filter
   events.*                strikes grouped into chime events
   recorder.*              WAV recording to the SD card
+  ticks.*                 the clock's ticks: rate, beat, stops (Clock panel)
   sdcard.*                software SPI driver, CSV logs, file serving
   settings.*, storage.*   settings in flash, time formatting
   webpages.h              setup page + dashboard (HTML/JS)

@@ -73,8 +73,12 @@
 //   3.3.1 Optional firmware-update password (Device panel); dashboard no
 //         longer waits for web fonts; WiFi modem sleep off; "last strike"
 //         fix after deleting an event; version shown in the page header
+//   3.4.0 Clock panel: the escapement's ticks give the clock's rate (s/day,
+//         last 10 min and 24 h), whether it is in beat, and when it stops;
+//         one row a minute in /ticks; the board's crystal is checked
+//         against internet time; exact audio time base (DMA buffer count)
 #define PRODUCT_NAME "Clockerator"
-#define FW_VERSION   "3.3.1"
+#define FW_VERSION   "3.4.0"
 
 // ---------- SoftAP provisioning ----------
 #define AP_SSID  "Clockerator-Setup"
@@ -142,6 +146,7 @@ static const IPAddress AP_IP(192, 168, 4, 1);
 #define SD_REC_DIR           "/recordings"
 #define SD_LEVEL_DIR         "/levels"
 #define SD_SYSTEM_PATH       "/system.csv"
+#define SD_TICK_DIR          "/ticks"
 // Rows are buffered in RAM and appended every SD_FLUSH_MS, so a power cut
 // loses at most that much. The card is closed between flushes and clips, so
 // it can be pulled when the status LED is dark (it is lit while writing).
@@ -253,5 +258,37 @@ static const IPAddress AP_IP(192, 168, 4, 1);
 // Each history entry is exactly this many scope bins, so the page can map a
 // scope bin to the entry covering it and patch gaps in the live trace.
 #define HIST_BINS        (1000 / SCOPE_BIN_MS)
+
+// ---------- Clock ticks (ticks.cpp) ----------
+// The clock's beat: the time from tick to tock. A long-case clock with a
+// seconds pendulum (about 1 m) beats once a second. Ticks are only looked
+// for near this beat (or twice it), and the rate is measured against it.
+#define DEF_TICK_ON       1
+#define DEF_TICK_BEAT     1.0f    // s
+#define DEF_TICK_DB       6.0f    // how far above the background a sound must rise, dB
+// Detector (per audio sample; mirrored in tools/ticks/ticks_model.py, keep in step)
+#define TK_BLOCK          20      // samples per background update (2 ms)
+#define TK_HIST           64      // envelope history, power of 2 (6.4 ms)
+#define TK_PEAK_N         40      // samples after a trigger to find the peak (4 ms)
+#define TK_REFRACT        500     // samples before the next trigger (50 ms)
+#define TK_DCLIP          8191    // first-difference clip (keeps d^2 << 4 in 31 bits)
+#define TK_ABS_MIN_Q4     256     // ignore digital near-silence
+#define TK_FLOOR_DOWN     6       // background falls over ~64 blocks (0.13 s)
+#define TK_FLOOR_UP       9       // and rises over ~512 blocks (1 s)
+#define TK_CANDQ          10      // candidate ticks waiting for loop() (overflow = lost audio)
+// Tracker
+#define TK_SEARCH_N       32      // candidates kept while searching (~9 beats)
+#define TK_GATE_N         8       // candidates waiting near the next beat
+#define TK_MINS           10      // minute buckets in the short-term rate
+#define TK_ANCHORS        25      // hourly points for the 24 h rate
+#define TK_PLOT_N         120     // beats kept for the timing plot
+#define TK_ROWQ           6       // minute rows waiting for the card
+#define TK_CONFIRM_N      12      // beats heard before a lock counts (and is logged)
+#define TK_STOP_S         10.0    // this long without a tick in a quiet room = stopped
+#define TK_COAST_S        120.0   // this long without a tick at all = start searching again
+// Board clock vs internet time (SNTP sets the time about hourly)
+#define TK_CAL_N          25      // sync points kept (~24 h)
+#define TK_CAL_GAP_MIN    30      // minutes between points
+#define TK_CAL_MIN_H      2.0f    // shortest span worth using
 
 #endif // CONFIG_H

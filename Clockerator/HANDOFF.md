@@ -23,6 +23,9 @@ microphone (INMP441) and:
   strike) and plays it back on the dashboard;
 - shows a **live spectrum and scrolling spectrogram**;
 - logs the room's sound level every second, plus a system log;
+- follows the escapement's **ticks** (3.4.0, Clock panel): the clock's rate in
+  s/day (last 10 min and up to 24 h), tick/tock evenness (beat), and when it
+  stops or starts; one row a minute in `/ticks`;
 - serves a web dashboard (live plot, tuning, events + player, spectrum,
   microphone health, SD card status + speed test + file browser, Excel export).
 
@@ -148,6 +151,8 @@ analysis.*        real FFT (1024 pts): strike pitch, live spectrum, learning;
                   Goertzel tone gate
 events.*          strikes -> chime events (RAM ring + SD queue)
 recorder.*        WAV clips: audio ring -> SD, pre-roll, extend per strike
+ticks.*           the clock's ticks: per-sample detector, tracker, rates,
+                  board-crystal calibration vs NTP, minute rows, timing plot
 sdcard.*          bit-banged SPI driver, CSV logs, speed test, file serving
                   (HTTP Range for audio), listings
 webpages.h        setup page + dashboard as PROGMEM raw strings
@@ -167,6 +172,9 @@ wiring_diagram.svg
   and CSV flushes) — never from inside `soundService()`.
 - Canvas colours come from CSS variables (`--grid --trace --thresh --axis
   --heat0..3`).
+- `ticksSample()` runs once per audio sample inside `soundService()`:
+  integers only, no floats, no SD. The tick tracker (~2.7 KB) is on the heap
+  and exists only while Ticks is on.
 
 ---
 
@@ -206,18 +214,66 @@ are hundreds of LSBs.
 strike re-triggers after the refractory" problem. If soft or distant strikes
 are missed, lower it.
 
+### Ticks (3.4.0, `ticks.cpp`)
+
+```
+audio sample (10 kHz) -> d = x - x[-1] -> e = d^2 -> env = EMA(e), ~0.8 ms
+  background: 2 ms block means, falls ~0.13 s / rises ~1 s
+  candidate: env > background x margin (tickDb, default 6 dB); its time =
+    where env crossed HALF its peak (peak = max of the next 4 ms), 1/256 sample
+loop: search -> lock -> track
+  search: 6 candidates a beat apart (beat = tickBeat +-15 %), or 5 a period
+    apart (+ 3 tocks between: out of beat; none: only one of tick/tock heard),
+    similar loudness, within 2 ms + 0.3 %
+  lock: next beat = average prediction from the last 4 heard; nearest
+    candidate in a ~3-sigma gate (tick-like loudness preferred) is the beat.
+    Confirmed after 12 heard with a 70 % hit rate (only then logged).
+    Not heard = "masked" (a chime raised the background, audio lost, or a
+    louder sound sat in the gate) or a quiet miss. 10 s of quiet misses =
+    stopped (unless tick-loud sounds keep arriving out of step: lost);
+    120 s of misses = lost. Coasting predicts with the long-term period.
+  rates: phi = t - (t0 + n x nominal beat), into minute buckets.
+    Rate now = least-squares slope over every beat of the last 10 buckets
+    (separate tick/tock offsets). Over the day = slope between the newest
+    bucket and the oldest hourly anchor within 24 h.
+```
+
+**Time base.** Ticks are timed by the audio sample count, not `micros()`
+(the DMA hands over audio in 64-frame lumps, so arrival times jitter by
+~3 ms; the sample count doesn't). Lost audio would shift that count, so
+`sound.cpp` counts every finished DMA buffer in the I2S interrupt
+(`i2s_rx_set_callback`). After a drain that emptied the queue, the newest
+frame read is the last frame of the newest finished buffer, which pins the
+count exactly; a difference is passed to `ticksJump()`. (The core's queue can
+repeat a buffer when it overflows; that shows up as a small negative jump.)
+
+**Board crystal.** The sample count runs on the ESP8266's crystal (±10–25 ppm
+= up to ~2 s/day). Each SNTP sync (`settimeofday_cb`, about hourly) adds a
+point (frames captured, epoch ms); a least-squares fit over up to 25 points
+gives the error once they span 2 h. It is saved to `config.json`
+(`tickCalPpm`, `tickCalH`) after 6 h and used on the next boot until this
+session's measurement covers as long.
+
+**Python model.** `tools/ticks/` mirrors the detector (bit-exact integers)
+and the tracker. On simulated audio (chime, clicks, lost audio, a stop,
+15 ppm crystal) the 10-minute rate came out within about ±0.15 s/day of
+the truth (closer once a full 10 minutes are in); over 26 h at tick level with hourly NTP points the calibration
+converged to the true 18 ppm and the day rate to within 0.01 s/day. Change
+`ticks.cpp` and the model together.
+
 ---
 
 ## 7. Storage
 
 | Where | File | Contents |
 |---|---|---|
-| flash | `/config.json` | WiFi, threshold, refractory, rise, tone filter, tz, channel, level log, recording settings |
+| flash | `/config.json` | WiFi, threshold, refractory, rise, tone filter, tz, channel, level log, recording settings, update password, ticks (`tickOn`, `tickBeat`, `tickDb`, `tickCalPpm`, `tickCalH`) |
 | SD | `/chimes/YYYY-MM.csv` | `date,time,epoch_ms,sec_from_hour,peak_pa,peak_db,pitch_hz,strike` |
 | SD | `/events/YYYY-MM.csv` | `date,time,epoch_ms,strikes,duration_s,max_db,pitch_hz,recording` |
 | SD | `/recordings/YYYY-MM-DD/HH-MM-SS.wav` | 16-bit mono PCM, 10 kHz, ~20 KB/s; header padded to 512 bytes (JUNK chunk) so audio is sector-aligned; test clips end `_test` |
 | SD | `/levels/YYYY-MM/YYYY-MM-DD.csv` | `date,time,max_db,leq_db` every `levelSec` s |
-| SD | `/system.csv` | boots, SD mounts, WiFi drops, mic status |
+| SD | `/ticks/YYYY-MM.csv` | `date,time,beats,missed,rate_s_day,beat_s,diff_ms,spread_ms,tick_db,gain_s`, one row a minute while ticking (blank = not known yet) |
+| SD | `/system.csv` | boots, SD mounts, WiFi drops, mic status, `ticks_found` / `clock_stopped` / `clock_started` / `ticks_lost` |
 
 CSV rows are flushed every 30 s; clips are written live (sizes + directory
 entry refreshed every 5 s). The LED is lit while either happens — don't pull
@@ -291,7 +347,9 @@ Pa × 10000, which capped at 6.55 Pa = 110 dB); `/api/history` values are
 |---|---|---|
 | `/` | GET | dashboard |
 | `/api/state?since=<bin>` | GET | level, ambient, threshold, chimes, lastChime, lastPeak, lastHz, rec, evStrikes, events, heap, maxBlock, fw, scope bins |
-| `/api/config` | GET/POST | threshold, refractoryMs, riseDb, toneEnabled, toneRatio, tz, micChannel, levelSec, recEnabled, recMaxSec, eventGapSec |
+| `/api/config` | GET/POST | threshold, refractoryMs, riseDb, toneEnabled, toneRatio, tz, micChannel, levelSec, recEnabled, recMaxSec, eventGapSec, tickOn, tickBeat (0.25–2 s), tickDb (3–15); changing a tick setting restarts the search |
+| `/api/ticks?seg=&since=` | GET | Clock panel: `st` (0 off, 1 searching, 2 checking, 3 ticking, 4 stopped), `one`, `tp` (plot parity of the louder beat), `since`, `lockS`, `beat`, `tick`/`tock`/`diff` (ms), `spread`, `lvl` (dB), `rate`+`rateMin`, `r24`+`r24H`, `gain`, `cps`/`loud` (search diagnostics), `miss`, `cal`/`calH`/`calSrc`, `jumps`; plus up to 40 new plot points `pts` (`[parity, ms]` or null) from `from` of `seq` in run `seg` |
+| `/api/ticks/log?months=N` | GET | tick CSV from SD |
 | `/api/mic` | GET | status, advice, channel, loDb/hiDb, levelDb, ambientDb, clip, sps, rate, audioRate, gapMs, lostMs, repeatPct |
 | `/api/spectrum` | GET | sr, n, peakHz, peakDb, levelDb, db[512] (dB SPL per 9.8 Hz bin) |
 | `/api/events` | GET | total, open (in progress), list (since boot, newest first), del (single-event deletes still running on the card), delMsg (the last one's result) |
@@ -338,6 +396,16 @@ AP mode: `/`, `/scan`, `/rescan`, `/save`.
   3.3.1: update password (first set, too short, wrong current password,
   change, remove, a request without the `X-Clockerator` header refused),
   version badge, phone width.
+  3.4.0: Clock panel against a simulated clock: searching, checking,
+  ticking, stopped, only one of tick/tock heard; the timing plot; settings
+  (beat, sensitivity, off) saved and the plot restarting; Clock rate (Excel);
+  tick files in Browse files; help tips; phone width (no horizontal scroll,
+  no cut-off notes).
+- Ticks: the Python model in `tools/ticks/` (see §6) on simulated audio and
+  26 h tick-level runs: no false locks with no clock or too-quiet ticks;
+  stops found 10 s after the last tick; chimes, lost audio and clicks ridden
+  through. The C++ was checked line by line against it (no host compiler
+  here to run both).
 - Single-event delete: a Python mirror of the sector-buffered row filter
   (`delPump` / `delLine` / `rowGoes`) is byte-exact against a plain line
   filter on a month of real-looking rows and 400 random files (CRLF, lines
@@ -363,7 +431,12 @@ and written once, sector by sector).
 - I2S framing with 32 clocks/frame (§6), channel auto-pick, the repeats figure.
 - Bit-banged SD throughput and stall lengths on the actual card.
 - Detector thresholds/rise on real strikes; pitch on a real gong/rod.
-- Heap headroom under WiFi load (watch `heap`/`maxBlock` in `/api/state`).
+- Heap headroom under WiFi load (watch `heap`/`maxBlock` in `/api/state`);
+  3.4.0 takes ~1.6 KB more static RAM and ~2.7 KB of heap with Ticks on.
+- Ticks (3.4.0): detection on a real clock's ticks (levels, default 6 dB
+  margin); the DMA buffer count (`i2s_rx_set_callback`) on hardware — the
+  Clock panel's `jumps` should stay near 0 in normal use; the crystal
+  calibration against real SNTP syncs.
 
 ---
 
@@ -407,6 +480,12 @@ and written once, sector by sector).
   1200 ms refractory, and a quarter + hour strike form one event, so an
   event's strike count isn't the hour then.
 - A recording started while the SD speed test runs loses its pre-roll.
+- Ticks: when the tracker loses the beat and finds it again, it starts a new
+  run, so "Over the day" and "gained" start over (it doesn't yet re-join the
+  old run when the beat count can be resolved). The beat setting must match
+  the clock (ticks are only looked for near it). Another ticking clock in the
+  room can be followed instead. The dashboard is now ~101 KB (32 KB
+  gzipped) and the Clock panel polls `/api/ticks` once a second.
 - The device deletes nothing on its own: the card only shrinks via **Delete
   all data** (everything at once) or ✕ on one event (3.3.0). No age-based
   cleanup.

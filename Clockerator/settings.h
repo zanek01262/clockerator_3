@@ -23,6 +23,11 @@ struct Settings {
   uint16_t recMaxSec;       // longest clip, seconds
   uint8_t  eventGapSec;     // quiet time that ends a chime event, seconds
   String   updPass;         // firmware-update password, "" = none (/update and IDE uploads)
+  uint8_t  tickOn;          // 1 = follow the clock's ticks (Clock panel)
+  float    tickBeat;        // the clock's beat, s (tick to tock)
+  float    tickDb;          // how far above the background a tick must rise, dB
+  float    tickCalPpm;      // board crystal error measured against internet time, ppm
+  float    tickCalH;        // hours that measurement covered (0 = none yet)
 };
 
 extern Settings settings;

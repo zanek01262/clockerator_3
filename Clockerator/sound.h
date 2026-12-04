@@ -53,6 +53,9 @@ void       soundUpdate();
 void       soundService();
 SoundState soundGetState();
 float      soundSampleRate();              // real I2S frame rate, Hz
+// Frames the I2S receiver has captured since it started (counted per DMA
+// buffer, so exact to 64 frames even across lost audio); 0 = not running.
+uint64_t   soundCapturedFrames();
 float      soundPaToDb(float pa);          // Pa -> dB SPL (0 for silence)
 void       soundNoteChimeEpoch(uint32_t epoch);
 void       soundClearCounts();             // "Delete all data": strike count, last strike, unsaved level rows

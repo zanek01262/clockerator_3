@@ -412,6 +412,14 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
   /* spectrum */
   #spec,#wf{height:150px}
   .specgap{margin-top:8px}
+
+  /* clock (ticks) */
+  .grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}   /* long notes shorten, never widen the page */
+  .stat .v small{font-family:var(--body); font-size:13px; font-weight:600; color:var(--dim);
+    margin-left:4px; letter-spacing:0}
+  .tkplot{margin-top:14px}
+  #tkPlot{height:160px}
+  .sdstate.wait .dot{background:var(--warn); box-shadow:0 0 0 4px rgba(214,145,40,.15)}
 </style></head>
 <body>
 <div class="topbar"></div>
@@ -535,6 +543,39 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
     </div>
     <div class="col">
 
+      <div class="panel" id="tkPanel">
+        <h2 data-help="tt:Clock|The clock&rsquo;s own ticking, timed by the microphone to about a tenth of a millisecond. From it: how many seconds a day the clock gains or loses, whether its tick and tock are evenly spaced (in beat), and when it stops. The rate shows a few minutes after the ticks are found; the day figure after half an hour.">Clock</h2>
+        <div class="sdstate" id="tkState"><span class="dot"></span>
+          <span class="sdtxt"><span id="tkMsg">checking&hellip;</span> <span class="nx" id="tkSince"></span></span></div>
+        <div class="grid two" style="margin-top:14px">
+          <div class="stat" data-help="tt:Rate now|Seconds a day the clock is gaining (+, running fast) or losing (&minus;, slow), over the last 10 minutes. Use it while regulating: move the pendulum bob a little, wait 10 minutes, read again. Lowering the bob slows the clock; raising it speeds it up."><div class="k">Rate now</div><div class="v" id="tkRate">&mdash;</div><div class="s" id="tkRateS">&nbsp;</div></div>
+          <div class="stat" data-help="tt:Over the day|The same, over up to the last 24 hours: what the clock really does, day and night. Starts after half an hour of ticking."><div class="k">Over the day</div><div class="v" id="tkR24">&mdash;</div><div class="s" id="tkR24S">&nbsp;</div></div>
+          <div class="stat" data-help="tt:Beat|A clock in beat has its tick and tock evenly spaced. This is how much longer the gap from tick to tock is than from tock to tick (the tick is the louder of the two). Under about 1&nbsp;% of the beat is in beat; a clock far out of beat limps and may stop. It is set by bending or sliding the crutch (the arm that drives the pendulum) or by levelling the case: change it a little at a time and watch this number.">
+            <div class="k">Beat</div><div class="v" id="tkDiff">&mdash;</div><div class="s" id="tkDiffS">&nbsp;</div></div>
+          <div class="stat" data-help="tt:Tick|How far the ticks rise above the room&rsquo;s background. Under about 6 dB they get lost in the noise: move the microphone closer to the movement, or lower Sensitivity below."><div class="k">Tick</div><div class="v" id="tkLvl">&mdash;</div><div class="s" id="tkLvlS">&nbsp;</div></div>
+        </div>
+        <div class="scope tkplot" data-help="tt:Timing|Each dot is one beat: how early (lower) or late (higher) it came compared with a perfect clock, over the last two minutes. Gold = tick, pale = tock. A line sloping down = the clock is gaining, up = losing, flat = keeping time. The gap between the two rows is the beat difference; a spread-out cloud = an uneven movement. Marks at the bottom are beats not heard (a chime, a noise).">
+          <canvas id="tkPlot" width="400" height="160" role="img" aria-label="Timing of each beat against a perfect clock"></canvas></div>
+        <div class="gnums">
+          <span>beat <b id="tkBeat">&mdash;</b></span>
+          <span data-help="tt:Tick&rarr;tock / tock&rarr;tick|The two gaps between beats, ms. Equal = in beat.">tick&rarr;tock / tock&rarr;tick <b id="tkIv">&mdash;</b></span>
+          <span>gained <b id="tkGain">&mdash;</b></span>
+          <span>steadiness <b id="tkSpread">&mdash;</b></span>
+        </div>
+        <div class="gnums sep" data-help="tt:Board clock|The rate is measured with the device&rsquo;s own crystal, which can be off by up to about 2 seconds a day. The device checks it against internet time every hour and corrects for it; after a few hours that error is gone. The result is kept for the next start-up.">
+          <span>board clock <b id="tkCal">&mdash;</b></span>
+        </div>
+        <div class="opts">
+          <label data-help="tt:Ticks|Follow the clock&rsquo;s ticks. Off frees a little memory and stops the tick log.">Ticks
+            <select id="tkOn"><option value="1">on</option><option value="0">off</option></select></label>
+          <label data-help="tt:Beat|The time from tick to tock. A long-case (grandfather) clock with a 1 m seconds pendulum beats once a second. Ticks are only looked for near this beat, and the rate is measured against it, so set it to your clock&rsquo;s.">Beat
+            <select id="tkBeatSel"><option value="0.5">0.5 s</option><option value="0.75">0.75 s</option><option value="1">1 s</option><option value="1.25">1.25 s</option><option value="1.5">1.5 s</option><option value="2">2 s</option></select></label>
+          <label data-help="tt:Sensitivity|How far above the background a sound must rise to be taken as a tick. Lower picks up quieter ticks but also more noise; the tracker ignores sounds out of step with the clock.">Sensitivity
+            <select id="tkDbSel"><option value="4">4 dB</option><option value="5">5 dB</option><option value="6">6 dB</option><option value="8">8 dB</option><option value="10">10 dB</option><option value="12">12 dB</option></select></label>
+          <span class="saved" id="tkSaved">saved &#10003;</span>
+        </div>
+      </div>
+
       <div class="panel" id="micPanel">
         <h2 data-help="tt:Microphone|Health of the INMP441 microphone. There is no gain to set: it is a calibrated digital mic. This panel shows whether audio is arriving and how loud the room is.">Microphone</h2>
         <div class="gbar" data-help="tt:Sound level|Bar = current level. Grey mark = the background (ambient) level. Amber mark = where a chime triggers: background plus the threshold.">
@@ -582,7 +623,7 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
       </div>
 
       <div class="panel" id="sdPanel">
-        <h2 data-help="tt:SD card|Long-term records, saved every 30 seconds as CSV files that open in Excel straight off the card: one chime file and one event file per month, one level file per day (in a folder per month), and system.csv (boots, WiFi drops, card events). Recordings are WAV files, one folder per day.">SD card</h2>
+        <h2 data-help="tt:SD card|Long-term records, saved every 30 seconds as CSV files that open in Excel straight off the card: one chime file, one event file and one clock-tick file per month, one level file per day (in a folder per month), and system.csv (boots, WiFi drops, card events, the clock stopping and starting). Recordings are WAV files, one folder per day.">SD card</h2>
         <div class="sdstate" id="sdState"><span class="dot"></span>
           <span class="sdtxt"><span id="sdMsg">checking&hellip;</span> <span class="nx" id="sdNext"></span></span>
           <button class="btn" id="sdRetry" hidden data-help="tt:Check now|Looks for a card right away. With no card the device checks by itself every 30 s at first, then every 5 minutes, so a card put in later is found without this button too.">Check now</button>
@@ -613,6 +654,7 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
           <button class="btn primary" onclick="dlXlsx('chimes')">Chime log (Excel)</button>
           <a class="btn" href="/api/log" download="chimes.csv">CSV</a>
           <button class="btn" onclick="dlXlsx('events')">Events (Excel)</button>
+          <button class="btn" onclick="dlXlsx('ticks')" data-help="tt:Clock rate|One row a minute while the clock is ticking: beats heard and missed, the rate (s/day over the last 10 minutes), the beat, tick&minus;tock difference, steadiness, tick level and seconds gained since the ticks were found.">Clock rate (Excel)</button>
           <a class="btn" id="todayLvl" href="#">Today&rsquo;s levels</a>
           <button class="btn" id="sdBrowse">Browse files</button>
           <button class="btn" id="sdBench" data-help="tt:Speed test|Writes and reads back 256 KB on the card and reports the speed and the slowest single write. Recording needs about 20 KB/s, and the device can ride out a write that stalls for up to ~0.3 s.">Speed test</button>
@@ -654,7 +696,7 @@ static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><h
         <div class="hk" id="upInfo" style="margin:0 0 14px" aria-live="polite"></div>
         <div class="actions">
           <a class="btn" href="/update" target="_blank" data-help="tt:Firmware update|Upload a compiled .bin straight from the browser. This bypasses the Arduino IDE, espota and mDNS entirely &mdash; use Sketch &gt; Export Compiled Binary, then drop the file here.">Update firmware</a>
-          <button class="btn danger" id="wipe" data-help="tt:Delete all data|Permanently deletes every chime log, event, sound-level file, the system log and all recordings on the SD card, and resets the strike count and the events list. Settings, WiFi and the learned chime are kept. Use it to start fresh, e.g. after setting up.">Delete all data</button>
+          <button class="btn danger" id="wipe" data-help="tt:Delete all data|Permanently deletes every chime log, event, sound-level file, clock-tick log, the system log and all recordings on the SD card, and resets the strike count and the events list. Settings, WiFi and the learned chime are kept. Use it to start fresh, e.g. after setting up.">Delete all data</button>
           <button class="btn danger" id="reset">Reset WiFi</button>
           <span class="hk" id="fw"></span>
         </div>
@@ -1033,6 +1075,7 @@ fetch('/api/config').then(r=>r.json()).then(c=>{
   $('lvlSec').value=String(c.levelSec);
   showTz(c);
   showUp(c.updPass);
+  setSel($('tkOn'),c.tickOn?1:0);setSel($('tkBeatSel'),+c.tickBeat);setSel($('tkDbSel'),+c.tickDb);
 });
 // ---- firmware-update password ----
 let upSet=false;
@@ -1065,6 +1108,109 @@ $('apply').onclick=()=>{
   });
 };
 $('micCh').onchange=function(){postCfg('micChannel='+this.value);};
+
+// ---- Clock panel: the clock's ticks (rate, beat, stops) ----
+const TK_N=120;                    // beats on the timing plot (firmware TK_PLOT_N)
+const tk={seg:-1,seq:0,pts:[],tp:0,one:0,on:1,busy:false};
+const tkc=$('tkPlot'),tkx=tkc.getContext('2d');
+const sgn=(v,d)=>(v<0?'−':'+')+Math.abs(v).toFixed(d);
+function fmtDur(s){
+  if(s<90)return Math.round(s)+' s';
+  if(s<5400)return Math.round(s/60)+' min';
+  const h=Math.floor(s/3600),m=Math.round(s%3600/60);
+  return h+' h'+(m&&h<10?' '+m+' min':'');
+}
+const hhmm=e=>new Date(e*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+const fastSlow=r=>Math.abs(r)<0.05?'on time':r>0?'fast':'slow';
+function showTicks(d){
+  tk.on=d.on;tk.tp=d.tp;tk.one=d.one;
+  const st=$('tkState');let cls='',m='',s='';
+  if(!d.on){m='Off';s='turn Ticks on below';}
+  else if(d.st===3){cls='on';m='Ticking';s=d.lockS?'followed for '+fmtDur(d.lockS):'';}
+  else if(d.st===2){cls='wait';m='Found a steady tick, checking it holds…';}
+  else if(d.st===4){cls='off';m='Stopped'+(d.since?' at '+hhmm(d.since):'');s='no ticks heard since';}
+  else{cls='wait';m='Listening for ticks…';
+    s=d.cps!=null?'hearing '+d.cps.toFixed(1)+' sounds/s'+(d.loud!=null?', loudest '+Math.round(d.loud)+' dB over background':''):'';}
+  st.className='sdstate '+cls;$('tkMsg').textContent=m;$('tkSince').textContent=s;
+  const live=d.st===2||d.st===3;
+  const perDay=v=>sgn(v,Math.abs(v)<10?1:0)+'<small>s/day</small>';     // numbers only: safe as HTML
+  $('tkRate').innerHTML=d.rate!=null?perDay(d.rate):'—';
+  $('tkRateS').textContent=d.rate!=null?fastSlow(d.rate)+' · '+d.rateMin+' min':live?'after 3 min':' ';
+  $('tkR24').innerHTML=d.r24!=null?perDay(d.r24):'—';
+  $('tkR24S').textContent=d.r24!=null?fastSlow(d.r24)+' · '+fmtDur(d.r24H*3600):live?'after 30 min':' ';
+  if(live&&d.one){$('tkDiff').textContent='?';$('tkDiffS').textContent='only one heard';}
+  else if(d.diff!=null){
+    const pc=Math.abs(d.diff)/(d.beat*10);
+    $('tkDiff').textContent=(Math.abs(d.diff)<10?Math.abs(d.diff).toFixed(1):Math.round(Math.abs(d.diff)))+' ms';
+    $('tkDiffS').textContent=pc<=1?'in beat':pc<=3?'slightly out':'out of beat';
+  }else{$('tkDiff').textContent='—';$('tkDiffS').textContent=' ';}
+  $('tkIv').textContent=d.tick!=null?d.tick.toFixed(1)+' / '+d.tock.toFixed(1)+' ms':'—';
+  $('tkLvl').textContent=d.lvl!=null?Math.round(d.lvl)+' dB':'—';
+  $('tkLvlS').textContent=d.lvl!=null?(d.miss?d.miss+' not heard':'above background'):' ';
+  $('tkBeat').textContent=d.beat!=null?d.beat.toFixed(5)+' s':'—';
+  $('tkGain').textContent=d.gain!=null?sgn(d.gain,2)+' s'+(d.since&&d.st===3?' since '+hhmm(d.since):''):'—';
+  $('tkSpread').textContent=d.spread!=null?'±'+d.spread.toFixed(1)+' ms':'—';
+  $('tkCal').textContent=d.calSrc?sgn(d.cal,1)+' ppm, corrected ('+(d.calSrc===2?'saved, ':'')+'checked over '+fmtDur(d.calH*3600)+')'
+                                 :'checking against internet time (takes ~2 h)';
+}
+function drawTicks(){
+  const dpr=window.devicePixelRatio||1,W=Math.round((tkc.clientWidth||400)*dpr),H=Math.round(160*dpr);
+  if(tkc.width!==W||tkc.height!==H){tkc.width=W;tkc.height=H;}
+  tkx.clearRect(0,0,W,H);
+  tkx.font=(10*dpr)+'px '+CV('--mono');tkx.fillStyle=CV('--axis');
+  const pts=tk.pts.filter(p=>p.ms!==null);
+  if(pts.length<2){
+    tkx.textAlign='center';tkx.font=(12*dpr)+'px '+CV('--body');
+    tkx.fillText(tk.on?'Each beat shows here, early or late against a perfect clock':'Ticks are off',W/2,H/2+4*dpr);
+    tkx.textAlign='start';return;
+  }
+  // fills from the left until two minutes of beats are in, then scrolls
+  const nEnd=tk.pts[tk.pts.length-1].n,n0=Math.max(nEnd-TK_N+1,tk.pts[0].n),pad=8*dpr,bot=H-14*dpr;
+  let lo=Infinity,hi=-Infinity;
+  for(const p of pts){if(p.ms<lo)lo=p.ms;if(p.ms>hi)hi=p.ms;}
+  const mid=(lo+hi)/2,half=Math.max(0.5,(hi-lo)/2*1.15);
+  const Y=ms=>pad+(bot-pad)/2-(ms-mid)/half*((bot-pad)/2),X=n=>(n-n0+0.5)/TK_N*W;
+  // gridlines at a round step, labelled relative to the middle
+  const raw=half/2,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,5,10].map(k=>k*mag).find(v=>v>=raw);
+  tkx.strokeStyle=CV('--grid');tkx.lineWidth=1;
+  for(let k=-Math.floor(half/step);k<=Math.floor(half/step);k++){
+    const y=Y(mid+k*step);tkx.beginPath();tkx.moveTo(0,y);tkx.lineTo(W,y);tkx.stroke();
+    if(k){tkx.textAlign='right';
+      tkx.fillText((k>0?'+':'−')+String(+(Math.abs(k)*step).toPrecision(3))+' ms',W-4*dpr,y-3*dpr);
+      tkx.textAlign='start';}
+  }
+  tkx.fillText('late ↑',4*dpr,12*dpr);tkx.fillText('early ↓',4*dpr,bot-4*dpr);
+  const r=Math.max(1.6*dpr,Math.min(3*dpr,W/TK_N/2.2));
+  for(const p of tk.pts){
+    if(p.n<n0)continue;
+    if(p.ms===null){tkx.fillStyle=CV('--faint');tkx.fillRect(X(p.n)-dpr/2,bot+4*dpr,dpr,6*dpr);continue;}
+    tkx.fillStyle=tk.one||p.p===tk.tp?CV('--trace'):CV('--dim');
+    tkx.beginPath();tkx.arc(X(p.n),Y(p.ms),r,0,6.283);tkx.fill();
+  }
+}
+async function pollTicks(){
+  if(tk.busy||document.hidden)return;
+  tk.busy=true;let again=false;
+  try{
+    const d=await (await fetchT('/api/ticks?seg='+tk.seg+'&since='+tk.seq)).json();
+    if(d.seg!==tk.seg){tk.seg=d.seg;tk.pts=[];}
+    const ps=d.pts||[];
+    ps.forEach((p,i)=>tk.pts.push({n:d.from+i,p:p?p[0]:0,ms:p?p[1]:null}));
+    if(tk.pts.length>TK_N)tk.pts.splice(0,tk.pts.length-TK_N);
+    tk.seq=d.from+ps.length;again=tk.seq<d.seq;
+    showTicks(d);drawTicks();
+  }catch(e){}
+  tk.busy=false;
+  if(again)setTimeout(pollTicks,0);
+}
+setInterval(pollTicks,1000);pollTicks();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollTicks();});
+function tkSave(body){
+  postCfg(body).then(j=>{if(!j.ok)return;flashSaved('tkSaved');tk.seg=-1;tk.pts=[];pollTicks();});
+}
+$('tkOn').onchange=function(){tkSave('tickOn='+this.value);};
+$('tkBeatSel').onchange=function(){tkSave('tickBeat='+this.value);};
+$('tkDbSel').onchange=function(){tkSave('tickDb='+this.value);};
 $('lvlSec').onchange=function(){postCfg('levelSec='+this.value).then(j=>{if(j.ok)flashSaved('lvlSaved');});};
 
 const learnSt=$('learnSt');
@@ -1198,6 +1344,9 @@ async function browse(){
     h+='<div class="fh">Chime events (one file per month)</div>';
     h+=d.events.length?d.events.slice().reverse().map(f=>fileRow('/events/'+f[0],f[0],f[1])).join('')
                       :'<div class="fr">none yet</div>';
+    h+='<div class="fh">Clock ticks (one file per month)</div>';
+    h+=(d.ticks||[]).length?d.ticks.slice().reverse().map(f=>fileRow('/ticks/'+f[0],f[0],f[1])).join('')
+                      :'<div class="fr">none yet</div>';
     h+='<div class="fh">Recordings (one folder per day)</div><div id="recDays"><div class="fr">loading…</div></div>';
     h+='<div class="fh">Sound levels (one file per day)</div>';
     h+=d.levels.length?d.levels.slice().reverse().map(m=>
@@ -1317,7 +1466,11 @@ const XSPEC={
  peak_db:{h:'Peak (dB SPL)',t:'num1',w:14},
  pitch_hz:{h:'Pitch (Hz)',t:'num1',w:11}, strike:{h:'Strike #',t:'int',w:9},
  strikes:{h:'Strikes',t:'int',w:9}, duration_s:{h:'Duration (s)',t:'num1',w:12},
- max_db:{h:'Loudest (dB SPL)',t:'num1',w:16}, recording:{h:'Recording',t:'text',w:40}};
+ max_db:{h:'Loudest (dB SPL)',t:'num1',w:16}, recording:{h:'Recording',t:'text',w:40},
+ beats:{h:'Beats',t:'int',w:8}, missed:{h:'Missed',t:'int',w:8},
+ rate_s_day:{h:'Rate (s/day, 10 min)',t:'num',w:19}, beat_s:{h:'Beat (s)',t:'num4',w:10},
+ diff_ms:{h:'Tick−tock (ms)',t:'num',w:14}, spread_ms:{h:'Spread (ms)',t:'num',w:12},
+ tick_db:{h:'Tick (dB over background)',t:'num1',w:23}, gain_s:{h:'Gained since found (s)',t:'num',w:21}};
 
 function csvToXlsx(csv,sheetName,fname){
  const lines=csv.trim().split('\n');
@@ -1345,10 +1498,12 @@ function csvToXlsx(csv,sheetName,fname){
  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000);
 }
 function dlXlsx(kind){
- const ev=kind==='events', info=$('sdInfo');
+ const info=$('sdInfo');
+ const K={chimes:['/api/log','Chimes','chimes.xlsx'],events:['/api/events/log','Chime events','chime-events.xlsx'],
+          ticks:['/api/ticks/log','Clock rate','clock-rate.xlsx']}[kind];
  info.textContent='building workbook…';
- fetch(ev?'/api/events/log':'/api/log').then(r=>r.ok?r.text():Promise.reject()).then(t=>{
-   csvToXlsx(t,ev?'Chime events':'Chimes',ev?'chime-events.xlsx':'chimes.xlsx');
+ fetch(K[0]).then(r=>r.ok?r.text():Promise.reject()).then(t=>{
+   csvToXlsx(t,K[1],K[2]);
    info.textContent='workbook downloaded';
  }).catch(()=>{info.textContent='export failed (is the SD card in?)';});
 }

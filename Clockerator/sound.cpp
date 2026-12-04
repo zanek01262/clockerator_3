@@ -36,6 +36,7 @@
 #include "config.h"
 #include "settings.h"
 #include "analysis.h"
+#include "ticks.h"
 #include <core_esp8266_i2s.h>
 #include <Schedule.h>
 #include <time.h>
@@ -74,6 +75,31 @@ static float    g_envMs = 0, g_ambient = 0, g_peakHold = 0;
 static uint32_t g_warm  = 0;
 static uint32_t g_lastBlockMs = 0;
 static uint32_t g_lastDrainUs = 0;
+
+// Exact frame count. The I2S driver calls back (in its interrupt) for every
+// finished 64-frame DMA buffer, drained or not, so the number of frames
+// captured is known exactly even when audio is lost to a long stall. After
+// a drain that emptied the queue, the newest frame read is the last frame
+// of the newest finished buffer: that pins the stream to the true count.
+// (The tick timer depends on it; chime timing does not.)
+#define I2S_DMA_BUFS   8                // the core's SLC_BUF_CNT
+#define I2S_DMA_FRAMES 64               // the core's SLC_BUF_LEN
+static volatile uint32_t g_rxBufs = 0;
+static uint32_t g_rxBufsLast = 0;
+static uint64_t g_rxBufs64   = 0;
+static uint64_t g_frameNext  = 0;       // frame number of the next frame read
+static bool     g_frameSync  = false;
+static void IRAM_ATTR onRxBuffer() { g_rxBufs++; }
+static uint64_t rxBuffersNow(uint16_t* avail) {
+  noInterrupts();
+  uint32_t b = g_rxBufs;
+  uint16_t av = avail ? i2s_rx_available() : 0;
+  interrupts();
+  if (avail) *avail = av;
+  g_rxBufs64 += (uint32_t)(b - g_rxBufsLast);
+  g_rxBufsLast = b;
+  return g_rxBufs64;
+}
 
 // Audio ring (pairs of frames averaged).
 static int16_t  g_audio[AUDIO_RING];
@@ -193,6 +219,7 @@ bool soundStart() {
     g_state.micStatus = MIC_NO_I2S;
     return false;
   }
+  i2s_rx_set_callback(onRxBuffer);
   i2s_set_rate(MIC_SAMPLE_RATE);
   g_rate = i2s_get_real_rate();
 
@@ -228,6 +255,9 @@ bool soundStart() {
 }
 
 float soundSampleRate() { return g_rate; }
+uint64_t soundCapturedFrames() {
+  return g_running ? rxBuffersNow(nullptr) * I2S_DMA_FRAMES : 0;
+}
 float soundAudioRate()  { return g_rate / AUDIO_DECIM; }
 float soundPaPerCount() { return g_paPerCount; }
 const int16_t* soundAudio() { return g_audio; }
@@ -442,10 +472,11 @@ void soundService() {
   uint8_t ch = settings.micChannel ? settings.micChannel : g_autoCh;
   uint16_t n = 0;
   int16_t lo, hi;
+  bool more = true;
   // i2s_read_sample: one 32-bit DMA word = one stereo frame, split into the
   // low and high 16 bits. Which half is "left" is not documented reliably
   // for the ESP8266, hence the per-half statistics.
-  while (n < DRAIN_MAX && i2s_read_sample(&lo, &hi, false)) {
+  while (n < DRAIN_MAX && (more = i2s_read_sample(&lo, &hi, false))) {
     g_sqLo += (int32_t)lo * lo;
     g_sqHi += (int32_t)hi * hi;
     if (lo < g_minLo) g_minLo = lo;
@@ -465,6 +496,25 @@ void soundService() {
     g_chFrames += n;
     g_winFrames += n;
 
+    // Pin the frame count to the DMA buffer count (see g_rxBufs). A
+    // difference is audio lost (or, rarely, a buffer the driver repeated
+    // when its queue overflowed): the tick timer skips its clock forward.
+    if (!more) {
+      uint16_t av;
+      uint64_t bufs = rxBuffersNow(&av);
+      int32_t queued = I2S_DMA_BUFS - av / I2S_DMA_FRAMES;
+      if (queued < 0) queued = 0;
+      int64_t start = (int64_t)(bufs - (uint64_t)queued) * I2S_DMA_FRAMES - n;
+      int64_t jump  = start - (int64_t)g_frameNext;
+      if (!g_frameSync) {
+        g_frameNext = (uint64_t)start; g_frameSync = true;
+      } else if (jump != 0 && jump > -(int64_t)DRAIN_MAX && jump < (int64_t)MIC_SAMPLE_RATE * 3600) {
+        ticksJump((int32_t)(jump / AUDIO_DECIM));
+        g_frameNext = (uint64_t)start;
+      }
+    }
+    g_frameNext += n;
+
     for (uint16_t i = 0; i < n; i++) {
       int16_t x = g_drain[i];
       if (x >= 32000 || x <= -32000) g_winClip++;
@@ -480,8 +530,10 @@ void soundService() {
 
       // Audio ring at half rate (pairs averaged).
       if (g_decOdd) {
-        g_audio[g_audioIdx & AUDIO_MASK] = (int16_t)(((int32_t)g_decPrev + y) >> 1);
+        int16_t s = (int16_t)(((int32_t)g_decPrev + y) >> 1);
+        g_audio[g_audioIdx & AUDIO_MASK] = s;
         g_audioIdx++;
+        ticksSample(s);
       } else {
         g_decPrev = (int16_t)y;
       }

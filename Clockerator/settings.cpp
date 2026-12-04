@@ -47,6 +47,11 @@ static void applyDefaults() {
   settings.recMaxSec     = DEF_REC_MAX_S;
   settings.eventGapSec   = DEF_EVENT_GAP_S;
   settings.updPass       = "";
+  settings.tickOn        = DEF_TICK_ON;
+  settings.tickBeat      = DEF_TICK_BEAT;
+  settings.tickDb        = DEF_TICK_DB;
+  settings.tickCalPpm    = 0;
+  settings.tickCalH      = 0;
 }
 
 // ---- tiny extractors -------------------------------------------------
@@ -115,7 +120,7 @@ void loadSettings() {
   if (!f) return;
 
   String src;
-  src.reserve(420);
+  src.reserve(560);
   while (f.available()) src += (char)f.read();
   f.close();
 
@@ -142,6 +147,18 @@ void loadSettings() {
   if (findValue(src, "recMaxSec", v))    settings.recMaxSec     = (uint16_t)v.toInt();
   if (findValue(src, "eventGapSec", v))  settings.eventGapSec   = (uint8_t)v.toInt();
   if (findValue(src, "updPass", v))      settings.updPass       = v;
+  if (findValue(src, "tickOn", v))       settings.tickOn        = v.toInt() ? 1 : 0;
+  if (findValue(src, "tickBeat", v))     settings.tickBeat      = v.toFloat();
+  if (findValue(src, "tickDb", v))       settings.tickDb        = v.toFloat();
+  if (findValue(src, "tickCalPpm", v))   settings.tickCalPpm    = v.toFloat();
+  if (findValue(src, "tickCalH", v))     settings.tickCalH      = v.toFloat();
+  if (!(settings.tickBeat >= 0.25f && settings.tickBeat <= 2.0f)) settings.tickBeat = DEF_TICK_BEAT;
+  if (!(settings.tickDb >= 3.0f && settings.tickDb <= 15.0f))     settings.tickDb   = DEF_TICK_DB;
+  if (!(settings.tickCalPpm >= -500.0f && settings.tickCalPpm <= 500.0f) ||
+      !(settings.tickCalH >= 0.0f && settings.tickCalH <= 48.0f)) {
+    settings.tickCalPpm = 0;
+    settings.tickCalH   = 0;
+  }
   if (settings.micChannel > 2) settings.micChannel = 0;
   if (settings.levelSec > 60)  settings.levelSec   = DEF_LEVEL_SEC;
   if (!(settings.threshold > 0.0f)) settings.threshold = DEF_THRESHOLD;
@@ -177,7 +194,12 @@ bool saveSettings() {
   f.print(F("  \"recEnabled\":"));     f.print(settings.recEnabled);           f.print(F(",\n"));
   f.print(F("  \"recMaxSec\":"));      f.print(settings.recMaxSec);            f.print(F(",\n"));
   f.print(F("  \"eventGapSec\":"));    f.print(settings.eventGapSec);          f.print(F(",\n"));
-  f.print(F("  \"updPass\":\""));      f.print(jsonEscape(settings.updPass));  f.print(F("\"\n"));
+  f.print(F("  \"updPass\":\""));      f.print(jsonEscape(settings.updPass));  f.print(F("\",\n"));
+  f.print(F("  \"tickOn\":"));         f.print(settings.tickOn);               f.print(F(",\n"));
+  f.print(F("  \"tickBeat\":"));       f.print(settings.tickBeat, 4);          f.print(F(",\n"));
+  f.print(F("  \"tickDb\":"));         f.print(settings.tickDb, 1);            f.print(F(",\n"));
+  f.print(F("  \"tickCalPpm\":"));     f.print(settings.tickCalPpm, 3);        f.print(F(",\n"));
+  f.print(F("  \"tickCalH\":"));       f.print(settings.tickCalH, 2);          f.print(F("\n"));
   f.print(F("}\n"));
   f.close();
   return true;

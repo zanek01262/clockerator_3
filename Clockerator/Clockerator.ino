@@ -14,6 +14,7 @@
      - strikes grouped into chime events ("struck 7 at 07:00:01")
      - onset detection: a strike still ringing can't count twice
      - calibrated levels in dB SPL, logged every second
+     - (3.4) the escapement's ticks: rate in s/day, beat, stops (ticks.cpp)
 
    IDE: Board "LOLIN(WEMOS) D1 R2 & mini", Flash Size "4MB (FS:2MB OTA:~1019KB)",
         CPU 160 MHz recommended, ESP8266 core 3.1.0 or newer
@@ -54,6 +55,8 @@
 #include "events.h"
 #include "webpages.h"
 #include "analysis.h"
+#include "ticks.h"
+#include <coredecls.h>                 // settimeofday_cb
 
 ESP8266WebServer server(80);
 // Browser OTA. ArduinoOTA (IDE network port) is kept, but the IDE 2.x has a
@@ -245,16 +248,18 @@ static void handleConfigGet() {
     localtime_r(&now, &tmv);
     strftime(lt, sizeof(lt), "%Y-%m-%d %H:%M %Z", &tmv);
   }
-  char b[440];
+  char b[500];
   snprintf_P(b, sizeof(b), PSTR(
     "{\"threshold\":%.4f,\"refractoryMs\":%lu,\"riseDb\":%.1f,\"tzOffset\":%.2f,\"tz\":\"%s\","
     "\"localTime\":\"%s\",\"micChannel\":%u,\"levelSec\":%u,"
-    "\"recEnabled\":%u,\"recMaxSec\":%u,\"eventGapSec\":%u,\"updPass\":%u}"),
+    "\"recEnabled\":%u,\"recMaxSec\":%u,\"eventGapSec\":%u,\"updPass\":%u,"
+    "\"tickOn\":%u,\"tickBeat\":%.4f,\"tickDb\":%.1f}"),
     (double)settings.threshold, (unsigned long)settings.refractoryMs, (double)settings.riseDb,
     (double)settings.tzOffsetHours, settings.tz.c_str(),   // tzValid(): no quotes
     lt, (unsigned)settings.micChannel, (unsigned)settings.levelSec,
     (unsigned)settings.recEnabled, (unsigned)settings.recMaxSec, (unsigned)settings.eventGapSec,
-    settings.updPass.length() ? 1u : 0u);                 // whether one is set, never the password
+    settings.updPass.length() ? 1u : 0u,                  // whether one is set, never the password
+    (unsigned)settings.tickOn, (double)settings.tickBeat, (double)settings.tickDb);
   server.send(200, "application/json", b);
 }
 
@@ -300,6 +305,20 @@ static void handleConfigSet() {
     long g = server.arg("eventGapSec").toInt();
     if (g >= 2 && g <= 60) settings.eventGapSec = (uint8_t)g;
   }
+  bool tickChanged = false;
+  if (server.hasArg("tickOn")) {
+    uint8_t v = server.arg("tickOn").toInt() ? 1 : 0;
+    tickChanged |= v != settings.tickOn; settings.tickOn = v;
+  }
+  if (server.hasArg("tickBeat")) {
+    float v = server.arg("tickBeat").toFloat();
+    if (v >= 0.25f && v <= 2.0f) { tickChanged |= fabsf(v - settings.tickBeat) > 1e-5f; settings.tickBeat = v; }
+  }
+  if (server.hasArg("tickDb")) {
+    float v = server.arg("tickDb").toFloat();
+    if (v >= 3.0f && v <= 15.0f) { tickChanged |= fabsf(v - settings.tickDb) > 0.01f; settings.tickDb = v; }
+  }
+  if (tickChanged) ticksSettingsChanged();
   if (server.hasArg("tz")) {
     settings.tz = server.arg("tz");
     startNTP();
@@ -609,6 +628,65 @@ static void handleDataClear() {
   server.send(200, "application/json", card ? "{\"ok\":1,\"card\":1}" : "{\"ok\":1,\"card\":0}");
 }
 
+// ---- Clock panel: ticks, rate, beat ----------------------------------
+// Appends ,"key":value (or null when unknown).
+static int jsonNum(char* b, int o, int sz, const char* key, float v, int dec) {
+  if (o >= sz - 1) return o;
+  int k = (isnan(v) || isinf(v)) ? snprintf(b + o, sz - o, ",\"%s\":null", key)
+                                 : snprintf(b + o, sz - o, ",\"%s\":%.*f", key, dec, (double)v);
+  o += k;
+  return o < sz - 1 ? o : sz - 1;
+}
+
+// /api/ticks?seg=<run>&since=<beat>: status plus the timing plot's new
+// beats (at most 40 per reply; the page asks again while it is behind).
+static void handleTicks() {
+  TickStatus t = ticksStatus();
+  uint32_t seg = ticksPlotSeg(), seq = ticksPlotSeq(), cnt = ticksPlotCount();
+  uint32_t oldest = seq - cnt, from = oldest;
+  bool sameSeg = server.hasArg("seg") && strtoul(server.arg("seg").c_str(), nullptr, 10) == seg;
+  if (sameSeg && server.hasArg("since")) {
+    uint32_t s = strtoul(server.arg("since").c_str(), nullptr, 10);
+    if (s > oldest && s <= seq) from = s;
+  }
+  uint32_t to = from + 40;
+  if (to > seq) to = seq;
+  char b[1200];
+  const int sz = sizeof(b);
+  int o = snprintf_P(b, sz, PSTR("{\"on\":%u,\"st\":%u,\"one\":%u,\"tp\":%u,\"since\":%lu,\"lockS\":%lu,"
+                                 "\"nom\":%.4f,\"margin\":%.1f,\"miss\":%u,\"calSrc\":%u,\"jumps\":%lu"),
+                     settings.tickOn ? 1u : 0u, (unsigned)t.state, t.one ? 1u : 0u, (unsigned)t.tickParity,
+                     (unsigned long)t.sinceEpoch, (unsigned long)t.lockSec,
+                     (double)settings.tickBeat, (double)settings.tickDb, (unsigned)t.missedMin,
+                     (unsigned)t.calSrc, (unsigned long)t.jumps);
+  o = jsonNum(b, o, sz, "beat",   t.beatS, 5);
+  o = jsonNum(b, o, sz, "tick",   t.tickMs, 2);
+  o = jsonNum(b, o, sz, "tock",   t.tockMs, 2);
+  o = jsonNum(b, o, sz, "diff",   t.diffMs, 2);
+  o = jsonNum(b, o, sz, "spread", t.spreadMs, 2);
+  o = jsonNum(b, o, sz, "lvl",    t.tickDb, 1);
+  o = jsonNum(b, o, sz, "rate",   t.rate, 2);
+  o = jsonNum(b, o, sz, "rateMin", t.rateMin ? (float)t.rateMin : NAN, 0);
+  o = jsonNum(b, o, sz, "r24",    t.rate24, 2);
+  o = jsonNum(b, o, sz, "r24H",   t.rate24H > 0 ? t.rate24H : NAN, 1);
+  o = jsonNum(b, o, sz, "gain",   t.gainS, 3);
+  o = jsonNum(b, o, sz, "cps",    t.candPerS, 2);
+  o = jsonNum(b, o, sz, "loud",   t.loudDb, 1);
+  o = jsonNum(b, o, sz, "cal",    t.calPpm, 2);
+  o = jsonNum(b, o, sz, "calH",   t.calH, 1);
+  o += snprintf(b + o, sz - o, ",\"seg\":%lu,\"from\":%lu,\"seq\":%lu,\"pts\":[",
+                (unsigned long)seg, (unsigned long)from, (unsigned long)seq);
+  for (uint32_t i = from; i < to && o < sz - 24; i++) {
+    uint8_t p; float ms;
+    if (ticksPlotAt(i, p, ms)) o += snprintf(b + o, sz - o, "%s[%u,%.2f]", i > from ? "," : "", (unsigned)p, (double)ms);
+    else                       o += snprintf(b + o, sz - o, "%snull", i > from ? "," : "");
+  }
+  if (o > sz - 3) o = sz - 3;
+  snprintf(b + o, sz - o, "]}");
+  server.send(200, "application/json", b);
+}
+static void handleTickLog() { sdSendMonthly(server, SD_TICK_DIR, monthsArg()); }
+
 // Delete button in the events list: one closed event (t = epoch seconds,
 // ms = its milliseconds). It leaves the RAM list and the dashboard counts
 // at once; its rows and recording on the card go in the background
@@ -845,6 +923,8 @@ static bool startSTAMode() {
   server.on("/api/sd/get",       handleSdGet);
   server.on("/api/reset",        HTTP_POST, handleReset);
   server.on("/api/updpass",      HTTP_POST, handleUpdPass);
+  server.on("/api/ticks",        handleTicks);
+  server.on("/api/ticks/log",    handleTickLog);
   server.onNotFound(handleNotFound);
   // Audio players ask for byte ranges; the server drops headers it wasn't
   // told to keep. X-Clockerator marks requests from the dashboard itself.
@@ -954,6 +1034,9 @@ void setup() {
 
   storageBegin();           // LittleFS: settings only
   loadSettings();           // pulls creds + tuning from config.json
+  ticksBegin();             // Clock panel (listens once the mic starts)
+  // Each internet time sync is a point for measuring the board's crystal.
+  settimeofday_cb([](bool fromSntp) { if (fromSntp) ticksTimeSynced(); });
   {
     char d[48];
     snprintf(d, sizeof(d), "fw " FW_VERSION " %s", ESP.getResetReason().c_str());
@@ -992,6 +1075,7 @@ void loop() {
 
   if (!apMode) {
     soundUpdate();          // drain the mic, detect, measure pitch, deliver chimes
+    ticksUpdate();          // follow the clock's ticks (rate, beat, stops)
     recService();           // open/extend/write the chime recording
     eventsService();        // close a finished chime event
     analysisService();      // "Learn chime" timeout

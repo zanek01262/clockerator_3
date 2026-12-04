@@ -24,6 +24,7 @@
 #include "storage.h"
 #include "events.h"
 #include "recorder.h"
+#include "ticks.h"
 #include <time.h>
 #include <memory>
 
@@ -136,6 +137,7 @@ static const char CHIME_HEADER[]  = "date,time,epoch_ms,sec_from_hour,peak_pa,pe
 static const char EVENT_HEADER[]  = "date,time,epoch_ms,strikes,duration_s,max_db,pitch_hz,recording\n";
 static const char LEVEL_HEADER[]  = "date,time,max_db,leq_db\n";
 static const char SYSTEM_HEADER[] = "date,time,event,detail\n";
+static const char TICK_HEADER[]   = "date,time,beats,missed,rate_s_day,beat_s,diff_ms,spread_ms,tick_db,gain_s\n";
 
 static bool        g_ready = false;
 static bool        g_hadError = false;
@@ -193,7 +195,7 @@ static bool mount() {
   if (!g_sd.volumeBegin())
     return mountFailed("card found but not readable: format it as FAT32 or exFAT");
   if (!ensureDir(SD_CHIME_DIR) || !ensureDir(SD_EVENT_DIR) ||
-      !ensureDir(SD_LEVEL_DIR) || !ensureDir(SD_REC_DIR))
+      !ensureDir(SD_LEVEL_DIR) || !ensureDir(SD_REC_DIR) || !ensureDir(SD_TICK_DIR))
     return mountFailed("card mounted but folders could not be created");
   g_cardMB  = g_sd.card()->sectorCount() / 2048UL;
   g_fatType = g_sd.fatType();
@@ -442,6 +444,45 @@ static bool flushLevels() {
   return true;
 }
 
+// A number, or nothing when unknown; then the separator.
+static int csvNum(char* b, size_t n, float v, int dec, char sep) {
+  int k = (isnan(v) || isinf(v)) ? 0 : snprintf(b, n, "%.*f", dec, (double)v);
+  if (k < 0) k = 0;
+  if ((size_t)k + 1 < n) { b[k++] = sep; b[k] = '\0'; }
+  return k;
+}
+
+static bool flushTicks() {
+  TickRow r;
+  FsFile f;
+  uint32_t openYm = 0;
+  while (ticksPeekRow(r)) {
+    if (r.epoch < NTP_MIN_EPOCH) { ticksPopRow(); continue; }
+    char path[48];
+    uint32_t ym;
+    monthPath(path, sizeof(path), SD_TICK_DIR, r.epoch, &ym);
+    if (ym != openYm) {
+      if (f.isOpen() && !f.close()) return false;
+      if (!openAppend(f, path, TICK_HEADER)) return false;
+      openYm = ym;
+    }
+    char d[12], t[14], row[136];
+    formatLocalParts((uint64_t)r.epoch * 1000ULL, d, sizeof(d), t, sizeof(t));
+    t[8] = '\0';                               // whole seconds
+    int n = snprintf(row, sizeof(row), "%s,%s,%u,%u,", d, t, (unsigned)r.beats, (unsigned)r.missed);
+    n += csvNum(row + n, sizeof(row) - n, r.rate, 2, ',');
+    n += csvNum(row + n, sizeof(row) - n, r.beatS, 6, ',');
+    n += csvNum(row + n, sizeof(row) - n, r.diffMs, 2, ',');
+    n += csvNum(row + n, sizeof(row) - n, r.spreadMs, 2, ',');
+    n += csvNum(row + n, sizeof(row) - n, r.tickDb, 1, ',');
+    n += csvNum(row + n, sizeof(row) - n, r.gainS, 3, '\n');
+    if (!writeRow(f, row, n)) return false;
+    ticksPopRow();
+  }
+  if (f.isOpen() && !f.close()) return false;
+  return true;
+}
+
 static void flush() {
   if (g_activity) g_activity(true);
   // A clip may be recording: let it catch up between the files.
@@ -452,6 +493,8 @@ static void flush() {
   ok = ok && flushEvents();
   recPump();
   ok = ok && flushLevels();
+  recPump();
+  ok = ok && flushTicks();
   if (g_activity) g_activity(false);
   if (ok) {
     g_lastFlushEpoch = (uint32_t)time(nullptr);
@@ -474,6 +517,7 @@ void sdService() {
   bool due = (uint32_t)(now - g_lastFlushMs) >= SD_FLUSH_MS
           || g_cqN >= SD_CHIME_QUEUE / 2
           || soundLevelsPending() >= 96
+          || ticksRowsPending() >= TK_ROWQ - 2
           || g_sqN >= SD_SYSTEM_QUEUE - 2;
   if (!due) return;
   g_lastFlushMs = now;
@@ -546,7 +590,7 @@ struct Wipe {
   uint8_t top   = 0;         // index into WIPE_TOPS
   char    path[96];
 };
-static const char* const WIPE_TOPS[] = {SD_CHIME_DIR, SD_EVENT_DIR, SD_LEVEL_DIR, SD_REC_DIR};
+static const char* const WIPE_TOPS[] = {SD_CHIME_DIR, SD_EVENT_DIR, SD_LEVEL_DIR, SD_REC_DIR, SD_TICK_DIR};
 
 bool sdWiping() { return g_wipe != nullptr; }
 
@@ -561,6 +605,7 @@ bool sdWipeStart(const char** why) {
   // Rows still waiting for the card are old data too.
   g_cqN = 0;
   g_sqN = 0;
+  ticksClearRows();
   g_chimesSaved = g_eventsSaved = g_levelRows = g_chimesLost = 0;
   g_lastFlushEpoch = 0;
   g_wipeFiles = g_wipeFailed = 0;
@@ -1039,7 +1084,7 @@ static bool pathAllowed(const String& p) {
     if (!isalnum((unsigned char)c) && c != '/' && c != '-' && c != '_' && c != '.') return false;
   }
   return p == SD_SYSTEM_PATH || p.startsWith(SD_CHIME_DIR "/") || p.startsWith(SD_EVENT_DIR "/")
-      || p.startsWith(SD_LEVEL_DIR "/") || p.startsWith(SD_REC_DIR "/");
+      || p.startsWith(SD_LEVEL_DIR "/") || p.startsWith(SD_REC_DIR "/") || p.startsWith(SD_TICK_DIR "/");
 }
 
 // Send `len` bytes of `f` from its current position. Keeps the mic drained
@@ -1125,7 +1170,8 @@ bool sdSendMonthly(ESP8266WebServer& srv, const char* dir, uint16_t months) {
   int first = (months && n > months) ? n - months : 0;
 
   srv.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  srv.send(200, "text/csv", strcmp(dir, SD_EVENT_DIR) == 0 ? EVENT_HEADER : CHIME_HEADER);
+  srv.send(200, "text/csv", strcmp(dir, SD_EVENT_DIR) == 0 ? EVENT_HEADER
+                          : strcmp(dir, SD_TICK_DIR) == 0  ? TICK_HEADER : CHIME_HEADER);
   for (int i = first; i < n; i++) {
     char path[48];
     snprintf(path, sizeof(path), "%s/%04lu-%02lu.csv", dir,
@@ -1169,8 +1215,8 @@ void sdSendListing(ESP8266WebServer& srv, const String& month) {
     uint32_t sysBytes = sys.open(SD_SYSTEM_PATH, O_RDONLY) ? sys.fileSize() : 0;
     sys.close();
     o.add("{\"ok\":1,\"system\":%lu", (unsigned long)sysBytes);
-    const char* series[2] = {SD_CHIME_DIR, SD_EVENT_DIR};
-    for (int s = 0; s < 2; s++) {
+    const char* series[3] = {SD_CHIME_DIR, SD_EVENT_DIR, SD_TICK_DIR};
+    for (int s = 0; s < 3; s++) {
       o.add(",\"%s\":[", series[s] + 1);
       int n = collect(series[s], false, 6, list.get(), MAX_MONTHS);
       for (int i = 0; i < n; i++)
