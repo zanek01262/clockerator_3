@@ -77,8 +77,12 @@
 //         last 10 min and 24 h), whether it is in beat, and when it stops;
 //         one row a minute in /ticks; the board's crystal is checked
 //         against internet time; exact audio time base (DMA buffer count)
+//   3.5.0 New dashboard: six views (Overview, Chimes, Timing, Sound,
+//         Records, Device) with a clock dial, the last 24 hours of chimes,
+//         light, dark and brass colours, and a phone layout; each view
+//         polls only what it shows; WiFi signal and running time reported
 #define PRODUCT_NAME "Clockerator"
-#define FW_VERSION   "3.4.0"
+#define FW_VERSION   "3.5.0"
 
 // ---------- SoftAP provisioning ----------
 #define AP_SSID  "Clockerator-Setup"
@@ -171,7 +175,7 @@ static const IPAddress AP_IP(192, 168, 4, 1);
 // The ESP8266 sends 32 bit clocks per frame; the INMP441 datasheet asks for
 // 64, which this chip cannot produce. The mic's converter runs off the bit
 // clock, so it most likely delivers a NEW sample only every other frame
-// (10 kHz, each value sent twice). The Microphone panel's "repeats" figure
+// (10 kHz, each value sent twice). "Repeated frames" on the Sound page
 // shows which it is on your board (~50 % = every value doubled). Either
 // way, the audio used for analysis and recordings is the frame stream
 // averaged in pairs: a clean 10 kHz signal, 5 kHz bandwidth.

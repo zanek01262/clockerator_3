@@ -1162,12 +1162,22 @@ bool sdSendFile(ESP8266WebServer& srv, const String& path, bool download) {
   return true;
 }
 
-bool sdSendMonthly(ESP8266WebServer& srv, const char* dir, uint16_t months) {
+bool sdSendMonthly(ESP8266WebServer& srv, const char* dir, uint16_t months, uint32_t tail) {
   if (!g_ready) { srv.send(503, "text/plain", "no SD card"); return false; }
   std::unique_ptr<DirEntry[]> list(new (std::nothrow) DirEntry[MAX_MONTHS]);
   if (!list) { srv.send(503, "text/plain", "low memory"); return false; }
   int n = collect(dir, false, 6, list.get(), MAX_MONTHS);
   int first = (months && n > months) ? n - months : 0;
+  uint32_t skip = 0;                 // bytes to leave out of file `first`
+  if (tail) {
+    int i = n;
+    while (i > first && tail) {
+      i--;
+      if (list[i].size > tail) { skip = list[i].size - tail; tail = 0; }
+      else                     tail -= list[i].size;
+    }
+    first = i;
+  }
 
   srv.setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv.send(200, "text/csv", strcmp(dir, SD_EVENT_DIR) == 0 ? EVENT_HEADER
@@ -1178,7 +1188,11 @@ bool sdSendMonthly(ESP8266WebServer& srv, const char* dir, uint16_t months) {
              (unsigned long)(list[i].key / 100), (unsigned long)(list[i].key % 100));
     FsFile f;
     if (!f.open(path, O_RDONLY)) continue;
-    streamBytes(srv, f, f.fileSize(), true);
+    if (i == first && skip && f.seekSet(skip)) {   // then on to the next whole row
+      int c;
+      while ((c = f.read()) >= 0 && c != '\n') {}
+    }
+    streamBytes(srv, f, f.fileSize() - f.curPosition(), true);
     f.close();
   }
   srv.sendContent("");

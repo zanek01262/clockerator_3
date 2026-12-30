@@ -94,7 +94,8 @@ SdBench  sdBenchmark();
 // ---- HTTP helpers (stream straight from the card) ----
 // A monthly CSV series (SD_CHIME_DIR or SD_EVENT_DIR), oldest first, one
 // header row. months = 0: everything; otherwise only the newest `months`.
-bool     sdSendMonthly(ESP8266WebServer& srv, const char* dir, uint16_t months);
+// tail = 0: all of those; otherwise only the last ~tail bytes, whole rows.
+bool     sdSendMonthly(ESP8266WebServer& srv, const char* dir, uint16_t months, uint32_t tail);
 // One file. CSV is sent as a download; WAV inline (for <audio>, with HTTP
 // Range support, which Safari needs) unless `download`. Only paths inside
 // the log/recording folders are served.

@@ -9,13 +9,13 @@ INMP441 digital microphone and a microSD card listens to the clock. It does the 
 - shows a live spectrum and spectrogram of what the microphone hears;
 - logs the room's sound level every second, in CSV files that open in Excel;
 - follows the clock's **ticking**: how many seconds a day it gains or loses,
-  whether it is **in beat**, and when it **stops** (see [The Clock panel](#the-clock-panel)).
+  whether it is **in beat**, and when it **stops** (see [Timing](#timing-the-clocks-rate)).
 
 ![Wiring diagram](Clockerator/wiring_diagram.svg)
 
 > **Status:** chime monitoring has run on the real board since 3.0.0. The
-> Clock panel (3.4.0) was tested on simulated clock audio but has **not yet
-> run on the real board**. Follow the [bring-up checklist](#first-power-up-checklist)
+> tick timing (3.4.0) and the new dashboard (3.5.0) were tested on simulated
+> data but have **not yet run on the real board**. Follow the [bring-up checklist](#first-power-up-checklist)
 > the first time.
 
 ---
@@ -31,7 +31,8 @@ INMP441 digital microphone and a microSD card listens to the clock. It does the 
 - [Placing it in the clock](#placing-it-in-the-clock)
 - [Software setup](#software-setup)
 - [First power-up checklist](#first-power-up-checklist)
-- [The Clock panel](#the-clock-panel)
+- [The dashboard](#the-dashboard)
+- [Timing: the clock's rate](#timing-the-clocks-rate)
 - [Status LED](#status-led)
 - [Files on the SD card](#files-on-the-sd-card)
 - [Troubleshooting](#troubleshooting)
@@ -135,7 +136,7 @@ chime rods or gong.
 
 > ⚠️ **The most likely wiring mistake is mic `SCK` on `D8`.** D8 (GPIO15) is the
 > I2S *output* clock and stays silent while the board receives, so the mic gets
-> no clock and sends nothing. The dashboard's Microphone panel then reports
+> no clock and sends nothing. The dashboard's Sound page then reports
 > **"no data"**. Move the wire to **D7**. (This board was first soldered that
 > way, so check it first.)
 
@@ -190,7 +191,7 @@ bit clocks per left/right frame. The ESP8266's I2S can produce 32 or 48, never 6
 At 32 clocks the mic most likely delivers a new sample every *other* frame. The
 firmware is built around that: it samples frames at 20 kHz and uses them
 averaged in pairs as 10 kHz audio (5 kHz bandwidth, plenty for chimes). The
-Microphone panel's **"repeats"** figure shows what your mic actually does
+**"Repeated frames"** figure (Sound, Technical details) shows what your mic actually does
 (about 50 % = each value sent twice, as expected). Details are in
 [HANDOFF.md §6](Clockerator/HANDOFF.md#6-how-the-audio-works).
 
@@ -252,14 +253,15 @@ Wiring diagram source: [`Clockerator/wiring_diagram.svg`](Clockerator/wiring_dia
 - **Don't let the mic touch the case or the movement.** Wood and metal carry
   every bump straight into it. Hang it on its wires, or mount it in soft foam
   or a rubber grommet. The ticks carry through the air well enough for the
-  [Clock panel](#the-clock-panel); if they read under about 6 dB there, move
+  [timing](#timing-the-clocks-rate); if they read under about 6 dB there, move
   the mic a little closer to the movement.
 - Keep the D1 mini where **WiFi** reaches; a wooden case is usually fine.
 - Leave the **SD card** reachable, and the **LED** visible if you want to see
   the status codes.
 - Once it is in place, set the detection **threshold** on the dashboard to
-  about two thirds of your quietest strike's peak. Use **Record 10 s test
-  clip** to hear what the mic hears.
+  about two thirds of your quietest strike's peak (*Chimes* tells you how far
+  it is below your recent strikes). Use **Record 10 s test** to hear what the
+  mic hears.
 
 ---
 
@@ -304,69 +306,89 @@ Stop at each step until it passes.
 
 1. **Serial monitor (115200 baud).** Look for `[Clockerator] v3.0.0 booting`,
    `[SD] mounted: …` and `[MIC] I2S receive at 20000.0 Hz frames, audio 10000.0 Hz`.
-2. **SD card panel:** green *"Logging to the SD card"*. Press **Speed test**.
+2. **Records → SD card:** *"Saving to the card"*. Press **Speed test**.
    Recording needs about 20 KB/s; the test reports write and read speed and the
    slowest single write.
-3. **Microphone panel:** *"Listening"*, about 35–45 dB in a quiet room, jumping
-   when you talk or clap. While there is sound, note **repeats** (about 50 % expected).
-4. **Spectrum panel:** press **Listen** and whistle. The peak should follow your
-   pitch.
-5. **Chime events panel:** press **Record 10 s test clip**. It plays back when
+3. **Sound → Microphone:** *"Working well"*, about 35–45 dB in a quiet room, jumping
+   when you talk or clap. While there is sound, note **Repeated frames** under
+   *Technical details* (about 50 % expected).
+4. **Sound → What it hears:** whistle. The peak should follow your pitch.
+5. **Chimes:** press **Record 10 s test**. It plays back when
    done. It should sound natural, not sped up or slowed down.
-6. Let the clock strike, then tune **Threshold** in *Detection tuning*. It goes
+6. Let the clock strike, then set the **Threshold** under *Chimes*. It goes
    up to 120 dB, the microphone's limit, for a mic mounted close to the gongs.
 7. Optional: teach it the chime's pitch so other noises are ignored. Either
-   press **Learn chime** and let the clock strike, or play a recorded event
-   under *Chime events* and press **Learn chime from this**. Then turn the
-   **Tone filter** on.
-8. **Clock panel:** within about half a minute of start-up it should say
+   press **Learn from the next strike** under *Chimes* and let the clock
+   strike, or play a recorded chime and press **Learn this pitch**. Then turn
+   on **Only this clock's pitch**.
+8. **Timing:** within about half a minute of start-up it should say
    **Ticking**. If it stays on *Listening for ticks*, check **Beat** (1 s for
    a long-case clock) and the tick level it reports (see
-   [The Clock panel](#the-clock-panel)).
+   [Timing](#timing-the-clocks-rate)).
 9. Once it's tuned, **Device → Delete all data** clears the test strikes and
    recordings so the logs start clean. Settings, WiFi and the learned chime
    are kept.
 
 ---
 
-## The Clock panel
+## The dashboard
 
-The microphone hears the escapement tick and tock. The Clock panel times
+Open **http://clockerator.local** on a computer, tablet or phone. It has six
+pages; the **?** button at the top explains whatever page is open.
+
+| Page | What it is for |
+|---|---|
+| **Overview** | how the clock is doing, in a sentence, beside a dial that shows the device's time (or when the clock stopped); the chimes of the last 24 hours (select a bar to hear it); live sound; whether the card, microphone and WiFi are fine |
+| **Chimes** | play, download or delete each recorded chime; what counts as a chime (threshold, pause, sudden rise, pitch); recording settings; a 10 s test clip |
+| **Timing** | the clock's rate, beat and stops from its ticks (next section) |
+| **Sound** | live spectrum and spectrogram, and the microphone's readings |
+| **Records** | downloads (Excel, CSV), the strike log, the SD card and its files |
+| **Device** | time zone, colours, firmware updates and their password, WiFi signal, delete all data, forget the WiFi |
+
+The colours follow your computer's or phone's light or dark setting. *Device →
+Colours* picks one for good, including brass and walnut; each browser
+remembers its own choice.
+
+---
+
+## Timing: the clock's rate
+
+The microphone hears the escapement tick and tock. The *Timing* page times
 every tick to about a tenth of a millisecond and works out:
 
 | Reading | Meaning |
 |---|---|
-| **Rate now** | seconds a day the clock gains (+, fast) or loses (−, slow), over the last 10 minutes. Shows 3 minutes after the ticks are found. |
+| **Last 10 minutes** | seconds a day the clock gains (+) or loses (−), over the last 10 minutes. Shows 3 minutes after the ticks are found. |
 | **Over the day** | the same over up to the last 24 hours, including the day/night temperature swing. Shows after half an hour. |
-| **Beat** | how much longer the gap from tick to tock is than from tock to tick (the tick is the louder one). Within about 1 % of the beat counts as *in beat*. |
-| **Tick** | how far the ticks rise above the room's background. Under about 6 dB they get lost in noise. |
-| **Timing plot** | each beat of the last two minutes, early or late against a perfect clock. Sloping down = gaining, up = losing, flat = on time. Two rows = tick and tock; the gap between them is the beat difference. |
-| **gained** | seconds gained (or lost) since the ticks were found. |
-| **board clock** | the device's own crystal can be off by up to ~2 s a day. It is checked against internet time every hour, and the rates are corrected once it has been measured over 2 hours (better after a day). The result is kept for the next start-up. |
+| **Beat difference** | how much longer the gap from tick to tock is than from tock to tick (the tick is the louder one). Within about 1 % of the beat counts as *in beat*. |
+| **Tick loudness** | how far the ticks rise above the room's background. Under about 6 dB they get lost in noise. |
+| **Every beat** | each beat of the last two minutes, early or late against a perfect clock. Sloping down = gaining, up = losing, flat = on time. Two rows = tick and tock; the gap between them is the beat difference. |
+| **Gained** | seconds gained (or lost) since the ticks were found. |
+| **Device's own clock** | its crystal can be off by up to ~2 s a day. It is checked against internet time every hour, and the rates are corrected once it has been measured over 2 hours (better after a day). The result is kept for the next start-up. |
 
 **Set Beat to your clock's** (the time from tick to tock). A long-case clock
 with a seconds pendulum, about 1 m long, beats once a second, which is the
 default. Ticks are only looked for near this beat (or twice it, when only one
-of tick and tock can be heard), so the panel won't find a clock with a
-different beat until it is set.
+of tick and tock can be heard), so a clock with a different beat isn't found
+ until it is set.
 
 **Regulating:** move the pendulum bob a little (lower = slower, higher =
-faster), wait 10 minutes, and read **Rate now** again. Touching the pendulum
+faster), wait 10 minutes, and read **Last 10 minutes** again. Touching the pendulum
 upsets the timing for a few minutes, so wait for the plot to settle first.
 
 **Stops:** when the ticking stops for 10 seconds in an otherwise quiet room,
-the panel shows **Stopped** with the time of the last tick, and
+the page shows **Stopped** with the time of the last tick, and
 `clock_stopped` goes into `/system.csv`. When it starts again, `clock_started`.
 Ticks drowned out by a chime, talking or a vacuum cleaner don't count as a
-stop: the panel waits them out.
+stop: the device waits them out.
 
 Good to know:
 - Another ticking clock in the same room can be picked up instead, if it is
   louder and beats at the same rate.
-- **Sensitivity** (in the panel) is how far above the background a sound must
+- **Sensitivity** is how far above the background a sound must
   rise to be taken as a tick. Lower it for quiet ticks; sounds out of step
   with the clock are ignored anyway.
-- **Ticks off** stops the tick log and frees a little memory.
+- Turning **Follow the ticks** off stops the tick log and frees a little memory.
 
 ---
 
@@ -402,11 +424,11 @@ Recordings take roughly 10–40 MB a day, depending on how often the clock
 chimes, so a 32 GB card lasts years. The device only deletes files when you
 ask it to (it asks first, and neither can be undone):
 
-- **✕ on an event** in *Chime events* deletes that one event: its row in the
+- **The bin beside a chime** (*Chimes*) deletes that one chime: its row in the
   event log, its strikes in the chime log and its recording, and takes its
   strikes off the count. Use it for a false detection, like a door slam. The
-  list shows events since the device started; **Load history** adds this
-  month's and last month's, so they can be deleted too. The recording is kept
+  list starts with the latest ones; **Show older** goes back through this
+  month and last, so they can be deleted too. The recording is kept
   if another event uses the same clip (this can happen with a test clip).
 - **Device → Delete all data** removes every log and recording. To keep
   some, copy them off the card on a PC first.
@@ -414,9 +436,9 @@ ask it to (it asks first, and neither can be undone):
 **Without a card** the Clockerator still runs: it detects and counts strikes,
 measures pitch, groups events, and the whole live dashboard works (WiFi and
 settings live in the D1 mini's own flash). It just saves nothing: no logs and
-no recordings. The SD panel says so and shows when it will look for a card
+no recordings. The dashboard says so and shows when it will look for a card
 next. It tries a few times 30 s apart, then every 5 minutes. After putting a
-card in, press **Check now** in the SD panel to start logging straight away
+card in, press **Check now** under *Records* to start logging straight away
 (no reboot needed). The most recent strikes (up to 48) are held in memory
 meanwhile and written once the card is found.
 
@@ -426,18 +448,18 @@ meanwhile and written once the card is found.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Microphone panel: **"no data"** | mic gets no clock or no power | Mic `SCK` on **D7** (not D8), `WS` on D5, `SD` on D6, `VDD` on 3V3, `L/R` and `GND` to G. |
-| Microphone panel: **"clipping"** with no sound | floating data line | Check `SD` → D6 and `SCK` → D7 solder joints. |
-| Microphone panel: **"too quiet"** (< 25 dB) | data misaligned, or the wrong half-word | Try the *Channel* selector (low/high half), then recheck the wiring. |
-| Recordings sound sped up or slowed down | the mic isn't doubling samples as assumed | Note the **repeats %** and see [HANDOFF.md §6](Clockerator/HANDOFF.md#6-how-the-audio-works). |
-| SD panel: *"no card, or card not answering"* | power or wiring | SD `VCC` on **5V** (on USB power), `CS` D3, `SCK` D1, `MOSI` D2, `MISO` D0. Reseat the card, then press **Check now**. |
-| SD panel: *"card found but not readable"* | card format (e.g. NTFS) or a corrupt file system | Reformat as FAT32 or exFAT (the SD Association's *SD Card Formatter* is the safest tool). |
+| Sound page: **"No data"** | mic gets no clock or no power | Mic `SCK` on **D7** (not D8), `WS` on D5, `SD` on D6, `VDD` on 3V3, `L/R` and `GND` to G. |
+| Sound page: **"Clipping"** with no sound | floating data line | Check `SD` → D6 and `SCK` → D7 solder joints. |
+| Sound page: **"Too quiet"** (< 25 dB) | data misaligned, or the wrong half-word | Try the *Channel* setting under *Technical details* (low/high half), then recheck the wiring. |
+| Recordings sound sped up or slowed down | the mic isn't doubling samples as assumed | Note **Repeated frames** and see [HANDOFF.md §6](Clockerator/HANDOFF.md#6-how-the-audio-works). |
+| Records page: *"No card, or card not answering"* | power or wiring | SD `VCC` on **5V** (on USB power), `CS` D3, `SCK` D1, `MOSI` D2, `MISO` D0. Reseat the card, then press **Check now**. |
+| Records page: *"Card found but not readable"* | card format (e.g. NTFS) or a corrupt file system | Reformat as FAT32 or exFAT (the SD Association's *SD Card Formatter* is the safest tool). |
 | Writes fail now and then | supply sagging, or a slow/old card | Better USB supply or cable, 100 µF across 5V–GND, a different card. Check **Speed test**. |
 | Board won't boot or upload with the modules attached | something holding a boot pin | D3/D4 must be HIGH and D8 LOW at boot. Check nothing extra is on D3/D4/D8 and that `MISO` isn't on them. |
-| Chimes counted twice | a ringing strike re-triggering | Raise **Onset rise** or **Refractory** in *Detection tuning*. |
-| Soft strikes missed | threshold or rise too strict | Lower **Threshold**, then **Onset rise**. |
-| Clock panel stays on **Listening for ticks** | wrong beat set, or ticks too quiet | Set **Beat** to your clock's. The panel shows how many sounds it hears and the loudest: lower **Sensitivity**, or move the mic closer to the movement. |
-| Clock panel: **Beat "?"** | only one of tick and tock is heard | The rate still works. Move the mic for the beat. |
+| Chimes counted twice | a ringing strike re-triggering | Raise **Sudden rise** or **Pause between strikes** under *Chimes*. |
+| Soft strikes missed | threshold or rise too strict | Lower **Threshold**, then **Sudden rise**. |
+| Timing stays on **Listening for ticks** | wrong beat set, or ticks too quiet | Set **Beat** to your clock's. The page shows how many sounds it hears and the loudest: lower **Sensitivity**, or move the mic closer to the movement. |
+| Timing: **Beat difference "?"** | only one of tick and tock is heard | The rate still works. Move the mic for the beat. |
 | Rate jumps around | a noisy room, or the pendulum was just touched | Watch **Over the day**; give it a few minutes after touching the clock. |
 | `clockerator.local` doesn't open | mDNS not supported (some Android phones) | Use the IP address from the serial monitor or your router. |
 | The page looks frozen after a firmware update | cached old page | Hard-refresh (Ctrl+Shift+R). |
@@ -456,7 +478,7 @@ Clockerator/              the Arduino sketch (open Clockerator.ino)
   analysis.*              FFT: strike pitch, live spectrum, tone filter
   events.*                strikes grouped into chime events
   recorder.*              WAV recording to the SD card
-  ticks.*                 the clock's ticks: rate, beat, stops (Clock panel)
+  ticks.*                 the clock's ticks: rate, beat, stops
   sdcard.*                software SPI driver, CSV logs, file serving
   settings.*, storage.*   settings in flash, time formatting
   webpages.h              setup page + dashboard (HTML/JS)

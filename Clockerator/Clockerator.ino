@@ -214,13 +214,13 @@ static void handleState() {
 
   // Fixed buffer, no String concat: this runs 5x/sec for months on end,
   // and repeated String churn slowly fragments the ESP8266 heap.
-  // Worst case ~400 header + 64 bins x 7 chars = ~850.
+  // Worst case ~430 header + 64 bins x 7 chars = ~880.
   char buf[1000];
   int off = snprintf_P(buf, sizeof(buf), PSTR(
     "{\"level\":%.4f,\"ambient\":%.4f,\"peak\":%.4f,\"threshold\":%.4f,"
     "\"chimes\":%lu,\"lastChime\":%lu,\"lastPeak\":%.4f,\"lastHz\":%.1f,"
     "\"timeValid\":%d,\"epoch\":%lu,\"sd\":%d,\"mic\":%u,\"rec\":%d,\"evStrikes\":%d,"
-    "\"events\":%lu,\"heap\":%u,\"maxBlock\":%u,\"fw\":\"" FW_VERSION "\","
+    "\"events\":%lu,\"heap\":%u,\"maxBlock\":%u,\"rssi\":%d,\"up\":%lu,\"fw\":\"" FW_VERSION "\","
     "\"scopeFrom\":%lu,\"scopeSeq\":%lu,\"scope\":["),
     (double)s.level, (double)s.ambient, (double)s.peak,
     (double)settings.threshold,
@@ -229,6 +229,7 @@ static void handleState() {
     timeIsValid() ? 1 : 0, (unsigned long)time(nullptr),
     sdReady() ? 1 : 0, (unsigned)s.micStatus, recActive() ? 1 : 0, evStrikes,
     (unsigned long)eventsTotal(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxFreeBlockSize(),
+    (int)WiFi.RSSI(), (unsigned long)(micros64() / 1000000ULL),   // millis() wraps after 49 days
     (unsigned long)from, (unsigned long)seq);
   // 4 decimals, same as the chime log, so a logged peak and its plotted bin
   // agree. A truncated array is safe: the page re-requests from where it stopped.
@@ -335,8 +336,12 @@ static uint16_t monthsArg() {
   // ?months=N: only the newest N monthly files (the viewers); default all.
   return server.hasArg("months") ? (uint16_t)server.arg("months").toInt() : 0;
 }
-static void handleLog()      { sdSendMonthly(server, SD_CHIME_DIR, monthsArg()); }
-static void handleEventLog() { sdSendMonthly(server, SD_EVENT_DIR, monthsArg()); }
+static uint32_t tailArg() {
+  // ?tail=BYTES: only about that much from the end, whole rows.
+  return server.hasArg("tail") ? strtoul(server.arg("tail").c_str(), nullptr, 10) : 0;
+}
+static void handleLog()      { sdSendMonthly(server, SD_CHIME_DIR, monthsArg(), tailArg()); }
+static void handleEventLog() { sdSendMonthly(server, SD_EVENT_DIR, monthsArg(), tailArg()); }
 
 static void handleLearnStart() {
   bool ok = analysisLearnArm();
@@ -573,7 +578,7 @@ static void handleLogStat() {
   if (!sd.ready)                  why = sd.msg;
   else if (!timeIsValid())        why = "waiting for NTP - strikes are not logged until the clock has real time";
   else if (chimeBytes == 0 && s.chimeCount == 0)
-                                  why = "no chimes detected yet - check the threshold and the Microphone panel";
+                                  why = "no chimes detected yet - check the threshold and the Sound page";
   else if (chimeBytes == 0)       why = "chimes detected but not written yet - they are saved every 30 s";
   char buf[320];
   snprintf_P(buf, sizeof(buf), PSTR(
@@ -685,7 +690,7 @@ static void handleTicks() {
   snprintf(b + o, sz - o, "]}");
   server.send(200, "application/json", b);
 }
-static void handleTickLog() { sdSendMonthly(server, SD_TICK_DIR, monthsArg()); }
+static void handleTickLog() { sdSendMonthly(server, SD_TICK_DIR, monthsArg(), tailArg()); }
 
 // Delete button in the events list: one closed event (t = epoch seconds,
 // ms = its milliseconds). It leaves the RAM list and the dashboard counts
@@ -770,7 +775,7 @@ static void handleUpdPass() {
   server.send(200, "application/json", b);
 }
 
-// "Check now" on the SD panel: mount a card that was just inserted instead
+// "Check now" on the Records page: mount a card that was just inserted instead
 // of waiting for the next scheduled retry. The page then re-reads /api/sd.
 static void handleSdRetry() {
   bool ok = sdRetryNow();

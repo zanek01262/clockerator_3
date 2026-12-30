@@ -1,19 +1,23 @@
 /* =====================================================================
    webpages.h  —  PROGMEM HTML for the setup splash and live dashboard
    ---------------------------------------------------------------------
-   Theme: Brass & Walnut (walnut panels, aged-brass accents). Canvas
-   colours come from CSS variables, so retheming is a :root edit only.
-
    Two pages:
      SETUP_PAGE  — served in AP mode. Scans networks (/scan), lets the
                    user pick one + enter a password, POSTs to /save.
                    No external resources: setup clients have no internet.
-     DASH_PAGE   — served in STA mode. Polls /api/state, /api/mic,
-                   /api/events, /api/rec and /api/sd; live plot, chime
-                   events with recordings (play in the page), detection
-                   tuning, microphone health, live spectrum +
-                   spectrogram, SD card status, speed test + file
-                   browser, chime log viewer and Excel export.
+     DASH_PAGE   — served in STA mode. Six views, chosen by the address
+                   (#overview, #chimes, #timing, #sound, #records,
+                   #device): one <section class="view" data-v="..."> each.
+
+   DASH_PAGE in short:
+     - Colours are CSS variables on :root, one set per data-look (light,
+       dark, brass). Keep them 6-digit hex: the canvases read them.
+     - `job(name, fn, interval)` runs a background request again and
+       again; each one asks the device only for what the open view shows.
+       poll() (/api/state) runs all the time: 5x a second where there is a
+       live plot, else once a second.
+     - put() / txt() write to an element only when its content changed.
+     - Text shown by the "?" button is in <p class="hp">.
    Levels on the page are sound pressure: pascals internally, shown as
    dB SPL (20 µPa reference).
    ===================================================================== */
@@ -169,552 +173,428 @@ static const char SETUP_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><
 static const char DASH_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Clockerator</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13.5' fill='%23231b15' stroke='%23c9a227' stroke-width='3'/%3E%3Cpath d='M16 8.5V16l5 3.5' stroke='%23f2e8d9' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<meta name="theme-color" content="#191310">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%232742ad'/%3E%3Cpath d='M16 8v8l5 4' stroke='%23fff' stroke-width='2.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<script>
+// Colour set, applied before anything is drawn. Kept per browser; without a
+// choice it follows the system's light/dark setting.
+const LOOKQ=matchMedia('(prefers-color-scheme:dark)');
+function setLook(){
+  let v='';try{v=localStorage.getItem('look')||'';}catch(e){}
+  document.documentElement.dataset.look=v||(LOOKQ.matches?'dark':'light');
+  if(window.lookChanged)lookChanged();
+  return v;
+}
+setLook();
+if(LOOKQ.addEventListener)LOOKQ.addEventListener('change',setLook);
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<!-- Web fonts load without holding up the page (media=print, then all):
-     with WiFi up but the internet down, a plain stylesheet link stops the
-     page from drawing until the font request times out. Until they arrive,
-     or if they never do, the fallback fonts in --display/--body/--mono show. -->
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<!-- Web fonts load without holding up the page (media=print, then all): with
+     WiFi up but the internet down, a plain stylesheet link stops the page from
+     drawing until the font request times out. The fallbacks show until then. -->
+<link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600&family=Fira+Sans+Condensed:wght@500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
-  /* ---- Brass & Walnut theme ----
-     Palette drawn from a longcase clock's case: walnut body, aged brass
-     furniture, warm ivory dial text. Canvas colours are exposed as vars
-     (--grid/--trace/--thresh/--axis) so the graphs match the chrome. */
-  :root{
-    --bg:#191310; --panel:#231b15; --panel2:#2d231a; --line:#3f3125;
-    --ink:#f2e8d9; --dim:#b9a691; --faint:#8b7860;
-    --accent:#c9a227; --accent-dim:#7d6418; --accent-soft:rgba(201,162,39,.13);
-    --good:#8ba645; --warn:#d69128; --bad:#c1543c;
-    --radius:10px;
-    color-scheme:dark;
-    /* canvas */
-    --grid:rgba(201,162,39,.11); --thresh:rgba(214,145,40,.65);
-    --trace:#e0c158; --traceglow:rgba(224,193,88,.55); --axis:rgba(201,162,39,.5);
-    /* spectrogram heat ramp: quiet -> loud */
-    --heat0:#120c08; --heat1:#5a3414; --heat2:#c9a227; --heat3:#f2e8d9;
-    /* type */
-    --display:'Cormorant Garamond',Georgia,'Times New Roman',serif;
-    --body:'Inter',system-ui,-apple-system,sans-serif;
-    --mono:'JetBrains Mono',ui-monospace,monospace;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0}
-  body{background:var(--bg); color:var(--ink); font-family:var(--body);
-    font-size:15px; line-height:1.5; -webkit-font-smoothing:antialiased}
-  .wrap{max-width:1120px; margin:0 auto; padding:24px 20px 64px}
-  .topbar{height:3px; background:linear-gradient(90deg,var(--accent),rgba(201,162,39,.15) 55%,transparent)}
+/* Enamel and blued steel: the white dial and heat-blued hands of a longcase
+   clock. Red is kept for trouble. Colours are 6-digit hex: the canvases read
+   them from here and mix them. */
+:root{color-scheme:light;
+  --bg:#f1f1ef; --panel:#ffffff; --sunk:#f6f6f4; --ink:#141829; --dim:#50566b; --line:#dcdcd8;
+  --steel:#2742ad; --on:#ffffff; --wash:#e8ecfa; --hero:#1a2a70; --hero2:#26388c;
+  --bad:#b8241b; --badfill:#a8231b; --warn:#8a5200;
+  --dial:#fdfdfb; --mark:#171b2c; --hand:#24399b; --bezel:#c9cde0;
+  --num:'Fira Sans Condensed','Arial Narrow',system-ui,sans-serif;
+  --txt:'Fira Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+:root[data-look=dark]{color-scheme:dark;
+  --bg:#0e1120; --panel:#171b2f; --sunk:#10142a; --ink:#eef0f8; --dim:#a9afc8; --line:#2b3150;
+  --steel:#9db1ff; --on:#0e1433; --wash:#222a50; --hero:#1b2867; --hero2:#293a86;
+  --bad:#ff8a7e; --badfill:#8e211b; --warn:#f2b766; --dial:#f1f2f4; --bezel:#56639f}
+:root[data-look=brass]{color-scheme:dark;
+  --bg:#191310; --panel:#241c16; --sunk:#1c1511; --ink:#f4ebdd; --dim:#c0ae9a; --line:#433528;
+  --steel:#dcb84a; --on:#2a2008; --wash:#3a2e1c; --hero:#43290f; --hero2:#573817;
+  --bad:#f0907c; --badfill:#7f2a1a; --warn:#eab35a; --dial:#f6efdf; --mark:#2a2014; --hand:#1f2c63; --bezel:#c9a227}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;scrollbar-gutter:stable}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--txt);-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,dl,dd{margin:0;padding:0}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,select,input{font:inherit;color:inherit}
+button,select,label,summary,a{touch-action:manipulation}
+:focus-visible{outline:3px solid var(--steel);outline-offset:2px;border-radius:6px}
+canvas{display:block;width:100%}
 
-  /* header */
-  header{display:flex; align-items:center; justify-content:space-between;
-    gap:16px; padding:8px 0 22px; flex-wrap:wrap}
-  h1{font-family:var(--display); font-weight:700; font-size:27px; letter-spacing:.01em;
-    margin:0; color:var(--ink); display:flex; align-items:center; gap:10px}
-  h1::before{content:""; width:9px; height:9px; border-radius:50%;
-    background:var(--accent); box-shadow:0 0 0 4px rgba(201,162,39,.16)}
-  .hdr-r{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
-  .clock{font-family:var(--mono); font-size:15px; color:var(--dim);
-    font-variant-numeric:tabular-nums; letter-spacing:.02em}
-  .rec{font-size:12px; font-weight:600; letter-spacing:.05em; text-transform:uppercase;
-    padding:4px 10px; border-radius:20px; border:1px solid var(--line); color:var(--faint)}
-  .rec::before{content:"\25CF\00a0"}
-  .rec.on{color:var(--good); border-color:rgba(139,166,69,.45)}
-  .rec.off{color:#e08a7a; border-color:rgba(193,84,60,.5)}
+/* shell: rail on wide screens, icon rail on tablets, bottom bar on phones */
+.app{display:grid;grid-template-columns:216px minmax(0,1fr)}
+.rail{position:sticky;top:0;height:100vh;padding:22px 12px 18px;display:flex;flex-direction:column;gap:4px;background:var(--panel);border-right:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:10px;padding:0 12px 20px;font:600 21px/1 var(--num)}
+.logo svg{width:28px;height:28px}
+.rail a{display:flex;align-items:center;gap:12px;min-height:46px;padding:0 12px;border-radius:9px;color:var(--dim);text-decoration:none;font-weight:500;transition:background .18s,color .18s}
+.rail a:hover{background:var(--sunk);color:var(--ink)}
+.rail a[aria-current]{background:var(--wash);color:var(--steel)}
+.rail .last{margin-top:14px;position:relative}.rail .last::before{content:"";position:absolute;top:-9px;left:8px;right:8px;border-top:1px solid var(--line)}
+.main{padding:0 28px 60px;max-width:1240px;width:100%}
+.bar{display:flex;align-items:center;gap:14px;min-height:76px}
+.bar h1{font:600 28px/1.1 var(--num);margin-right:auto}
+.now{color:var(--dim);font-variant-numeric:tabular-nums}
+.chip{display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 12px 0 9px;border-radius:16px;background:var(--panel);border:1px solid var(--line);font-size:14px;font-weight:500;color:var(--steel);white-space:nowrap}
+.chip svg.i{width:17px;height:17px}.chip.bad{color:var(--bad);border-color:currentColor}
+.dot{width:10px;height:10px;border-radius:50%;background:currentColor;margin:0 3px;animation:pulse 1.1s infinite}
+@keyframes pulse{50%{opacity:.3}}
+.ib{display:inline-grid;place-items:center;width:44px;height:44px;padding:0;border-radius:9px;border:1px solid var(--line);background:var(--panel);cursor:pointer;color:var(--ink);transition:background .18s,color .18s;text-decoration:none;flex:none}
+.ib:hover{background:var(--wash);color:var(--steel)}.ib[aria-pressed=true]{background:var(--steel);color:var(--on);border-color:var(--steel)}
+.ib.del:hover{color:var(--bad)}.ib:disabled{opacity:.45;cursor:default}
+#gear{display:none}
 
-  /* layout: two-column on wide screens */
-  .cols{display:grid; grid-template-columns:1fr; gap:18px}
-  @media(min-width:880px){ .cols{grid-template-columns:1.35fr 1fr} }
-  .col{display:flex; flex-direction:column; gap:18px; min-width:0}
+/* blocks */
+.view{display:grid;gap:20px}
+.two{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:20px;align-items:start}
+.two.eq{align-items:stretch}.col{display:grid;gap:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px}
+.hd{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin-bottom:14px}
+.hd h2{font:600 20px/1.2 var(--num);margin-right:auto}
+.hd span,.note{color:var(--dim);font-size:14px}
+.note:empty{display:none}
+.hp{display:none;font-size:15px;line-height:1.5;background:var(--wash);border-radius:9px;padding:10px 14px;margin:0 0 14px}
+.help .hp{display:block}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:9px;border:1px solid var(--line);background:var(--panel);font-weight:500;cursor:pointer;text-decoration:none;color:var(--ink);white-space:nowrap;transition:background .18s,color .18s,border-color .18s}
+.btn:hover{background:var(--wash);color:var(--steel);border-color:var(--steel)}.btn:active{transform:translateY(1px)}
+.btn:disabled,.btn.off{opacity:.5;pointer-events:none}
+.btn.go{background:var(--steel);border-color:var(--steel);color:var(--on)}.btn.go:hover{filter:brightness(1.1)}
+.btn.no{color:var(--bad)}.btn.no:hover{border-color:var(--bad);background:none}
+.acts{display:flex;flex-wrap:wrap;gap:10px 14px;margin-top:16px;align-items:center}
+.link{display:inline-block;padding:10px 0;margin:-10px 0;color:var(--steel);font-weight:500;text-underline-offset:3px;font-size:15px;overflow-wrap:anywhere}
+select{min-height:44px;border-radius:9px;border:1px solid var(--line);background:var(--sunk);padding:0 10px;cursor:pointer;max-width:100%}
 
-  /* panels */
-  .panel{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
-    padding:20px; background-image:linear-gradient(180deg,rgba(255,255,255,.025),transparent 60%);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
-  .panel h2{font-family:var(--display); font-weight:700; font-size:15px;
-    letter-spacing:.10em; text-transform:uppercase; color:var(--accent); margin:0 0 16px}
+/* overview: dial and verdict */
+.hero{display:grid;grid-template-columns:clamp(230px,33vw,348px) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center;padding:clamp(20px,3vw,36px);border-radius:18px;background:radial-gradient(circle at 0 0,var(--hero2),transparent 60%),var(--hero);color:#fff}
+.hero.stop{background:var(--badfill)}
+.hero h2{font:600 clamp(34px,4.6vw,54px)/1.04 var(--num);text-wrap:balance}
+.hero p{margin-top:12px;font-size:17px;max-width:46ch;color:#ffffffde}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:26px;padding-top:18px;border-top:1px solid #ffffff40}
+.figs div{display:flex;flex-direction:column;justify-content:space-between}
+.figs dt{font-size:14px;color:#ffffffd0}.figs dd{font:600 27px/1.25 var(--num);font-variant-numeric:tabular-nums}
+.figs small{font:500 15px var(--txt);color:#ffffffd0}.figs:empty{display:none}
+#dial{display:block;width:100%;height:auto}
+#dial text{font-family:Georgia,'Times New Roman',serif;font-weight:700;fill:var(--mark);text-anchor:middle}
+.hands g{transition:transform .13s cubic-bezier(.3,1.9,.6,1)}
+.hands.off{opacity:.15}
 
-  /* scope */
-  .scope{border:1px solid var(--line); border-radius:10px; overflow:hidden;
-    background:#120c08; position:relative}
-  canvas{display:block; width:100%; height:200px}   /* = the height drawScope() draws */
-  .scopectl{display:flex; align-items:center; gap:10px; margin-top:14px; flex-wrap:wrap}
-  .scopectl label{font-size:12px; color:var(--faint); font-weight:500}
-  .scopectl .pair{display:inline-flex; align-items:center; gap:8px}   /* label wraps with its control */
-  .scopectl .win{margin-left:auto; font-size:12px; color:var(--faint); font-family:var(--mono)}
+/* chimes in the last 24 hours */
+.day{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:clamp(2px,.5vw,6px);height:120px;align-items:end}
+.day button{appearance:none;-webkit-appearance:none;border:0;padding:0;background:none;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:pointer}
+.day i{display:block;background:var(--steel);border-radius:3px 3px 0 0}
+.day button:hover i{filter:brightness(1.3)}.day button.on i{outline:2px solid var(--ink)}
+.day button:disabled{cursor:default}.day button:disabled i{height:3px;background:var(--line);filter:none}
+.hrs{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:clamp(2px,.5vw,6px);min-height:27px;white-space:nowrap;border-top:1px solid var(--line);padding-top:6px;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 
-  /* stat tiles */
-  .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px; margin:0}
-  /* four tiles: 2 x 2, or one row once the column is wide enough for it */
-  .grid.four{grid-template-columns:repeat(2,1fr)}
-  @media(min-width:1080px){ .grid.four{grid-template-columns:repeat(4,1fr)} }
-  .stat{background:var(--panel2); border:1px solid var(--line); border-radius:11px; padding:14px 16px}
-  .stat .k{font-size:11px; letter-spacing:.05em; text-transform:uppercase;
-    color:var(--faint); font-weight:600; margin-bottom:6px}
-  .stat .v{font-family:var(--display); font-size:29px; font-weight:700; color:var(--ink);
-    font-variant-numeric:tabular-nums; letter-spacing:-.02em}
-  .stat .s{font-family:var(--mono); font-size:11.5px; color:var(--faint); margin-top:3px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+/* one chime */
+.ev{display:grid;grid-template-columns:44px 88px minmax(0,1fr) auto;gap:14px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.ev:first-child{border-top:0}
+.ev b{font:600 20px/1.2 var(--num);font-variant-numeric:tabular-nums;display:block}
+.ev small,.ev .m{color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
+.ev .m b{font:500 16px/1.4 var(--txt);color:var(--ink)}
+.ev .a{display:flex;gap:8px}
+.ev.on{background:var(--wash);margin-inline:-10px;padding-inline:10px;border-radius:9px}.ev.gone{opacity:.4}
+.dayh{font-weight:600;font-size:15px;padding:18px 0 6px}.dayh:first-child{padding-top:0}
+.live{color:var(--bad);display:grid;place-items:center;width:44px;height:44px}
 
-  .hk{font-size:13px; color:var(--dim); font-weight:500}
+/* health */
+.health{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.health a{display:flex;gap:14px;align-items:center;color:inherit;text-decoration:none}
+.health a:hover{border-color:var(--steel)}
+.health svg.i{width:26px;height:26px;color:var(--steel)}.health .bad svg.i,.health .bad b{color:var(--bad)}
+.health b{display:block;font-weight:600}.health span span{color:var(--dim);font-size:14px;display:block;line-height:1.4}
 
-  /* controls */
-  .ctl{display:flex; align-items:center; gap:14px; margin:12px 0}
-  .ctl > label{font-size:13px; color:var(--dim); width:92px; flex:none; font-weight:500}
-  input[type=range]{flex:1; accent-color:var(--accent); height:4px}
-  .ctl output{font-family:var(--mono); color:var(--accent); width:78px; text-align:right;
-    font-size:14px; font-variant-numeric:tabular-nums}
-  .sub{font-size:12px; color:var(--faint); margin:-6px 0 6px 106px; font-family:var(--mono)}
+/* readings and settings share one row pattern */
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px 18px;min-height:52px;padding:8px 0;border-top:1px solid var(--line)}
+.hd+.row,.hp+.row,.row.top{border-top:0}
+.row>span:first-child small{display:block;color:var(--dim);font-size:14px;line-height:1.4}
+.row>b{font-weight:500;font-variant-numeric:tabular-nums;text-align:right}
+.row .acts{margin:0;flex:none;gap:10px}
+.row>select,.row>.btn{flex:none}.row>select{max-width:56%}
+.big{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.big div{padding:4px 18px;border-left:1px solid var(--line)}.big div:first-child{padding-left:0;border:0}
+.big dt{color:var(--dim);font-size:15px}.big dd{font:600 38px/1.15 var(--num);font-variant-numeric:tabular-nums}
+.big dd small{font:500 15px var(--txt);color:var(--dim)}.big p{font-size:14px;color:var(--dim)}
+.bal{display:flex;height:40px;border-radius:8px;overflow:hidden;font-size:14px;font-weight:500}
+.bal span{display:grid;place-items:center;white-space:nowrap;overflow:hidden}.bal span:first-child{background:var(--steel);color:var(--on)}.bal span:last-child{background:var(--wash);color:var(--steel)}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;color:var(--dim);font-size:14px;margin-top:10px}
+.key i{display:inline-block;width:10px;height:10px;border-radius:50%;border:2px solid var(--steel);margin-right:7px}.key i.f{background:var(--steel)}
+.plot{background:var(--sunk);border-radius:10px;overflow:hidden}
+.sl{padding:12px 0;border-top:1px solid var(--line)}.sl label{display:flex;justify-content:space-between;font-weight:500}
+.sl output{font:600 20px var(--num);font-variant-numeric:tabular-nums;color:var(--steel)}
+.sl small{display:block;color:var(--dim);font-size:14px}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--steel);cursor:pointer}
+input[type=password]{min-height:44px;border-radius:9px;border:1px solid var(--line);background:var(--sunk);padding:0 12px;width:190px;max-width:100%}
+.sw{appearance:none;-webkit-appearance:none;width:50px;height:30px;margin:7px 0;border-radius:15px;background:var(--dim);position:relative;cursor:pointer;transition:background .2s;flex:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:var(--panel);transition:transform .2s}
+.sw:checked{background:var(--steel)}.sw:checked::after{transform:translateX(20px)}
+.save{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:8px 0;padding:10px 14px;border-radius:10px;background:var(--wash);font-weight:500}.save span{margin-right:auto}
+.st{display:flex;gap:10px;align-items:flex-start;font-weight:500;margin:12px 0 4px}.st svg.i{color:var(--steel);margin-top:2px}.st.bad,.st.bad svg.i{color:var(--bad)}.st.warn svg.i{color:var(--warn)}
 
-  .actions{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
-  button.btn, a.btn{font-family:var(--body); font-weight:600; font-size:13.5px;
-    text-decoration:none; color:var(--ink); border:1px solid var(--line);
-    background:var(--panel2); padding:9px 15px; border-radius:9px; cursor:pointer;
-    transition:all .15s; letter-spacing:-.005em; white-space:nowrap}
-  button.btn:hover, a.btn:hover{border-color:var(--accent-dim); background:var(--accent-soft); color:var(--accent)}
-  button.btn:active{transform:translateY(1px)}
-  button.btn:disabled{opacity:.5; cursor:default; pointer-events:none}
-  /* keyboard focus: visible ring (mouse clicks don't show it) */
-  button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{
-    outline:2px solid var(--accent); outline-offset:2px}
-  button.primary{background:var(--accent); border-color:var(--accent); color:#2a2008}
-  button.primary:hover{background:#dcb433; border-color:#dcb433; color:#2a2008}
-  button.danger{color:#f0a8a3; border-color:rgba(193,84,60,.4)}
-  button.danger:hover{background:rgba(193,84,60,.12); border-color:var(--bad); color:#ffb4ae}
+/* sound meter */
+.meter{position:relative;height:36px;border-radius:9px;background:var(--sunk);border:1px solid var(--line);margin:34px 0 6px}
+.meter i{position:absolute;top:0;bottom:0;left:0;width:0;background:var(--steel);border-radius:8px 0 0 8px;transition:width .3s}
+.meter u{position:absolute;top:-6px;bottom:-6px;width:2px;background:var(--ink);text-decoration:none}
+.meter u span{position:absolute;bottom:100%;left:0;transform:translateX(-50%);white-space:nowrap;font-size:14px;font-weight:500}
+.meter u.lo span{transform:none}.meter u.t{background:var(--bad)}.meter u.t span{color:var(--bad)}
+.sc{display:grid;grid-template-columns:repeat(3,1fr);color:var(--dim);font-size:13px}.sc span:last-child{display:flex;justify-content:space-between}
 
-  select{background:var(--panel2); border:1px solid var(--line); border-radius:9px;
-    color:var(--ink); font-family:var(--body); font-size:13.5px; padding:8px 11px;
-    outline:none; cursor:pointer; transition:border-color .15s}
-  select:focus{border-color:var(--accent)}
-  .pw input{flex:1 1 130px; min-width:0; background:var(--panel2); border:1px solid var(--line);
-    border-radius:9px; color:var(--ink); font-family:var(--body); font-size:13.5px; padding:8px 11px;
-    outline:none; transition:border-color .15s}
-  .pw input:focus{border-color:var(--accent)}
-  .pw input[hidden]{display:none}
-  .toggle-label{font-size:11px; letter-spacing:.05em; text-transform:uppercase;
-    color:var(--faint); font-weight:600; margin-left:auto}
-  .saved{font-size:13px; color:var(--good); opacity:0; transition:opacity .3s; font-weight:600}
-  .saved.show{opacity:1}
+/* records */
+.scroll{overflow:auto;max-height:420px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:9px 14px 9px 0;border-top:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--panel);border:0;color:var(--dim);font-weight:500;font-size:14px}
+details{border-top:1px solid var(--line)}summary{min-height:48px;display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:500;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary span{margin-left:auto;color:var(--dim);font-weight:400;font-size:14px}
+summary::after{content:"";width:8px;height:8px;margin:0 6px 4px 4px;border:solid var(--dim);border-width:0 2px 2px 0;transform:rotate(45deg);transition:transform .18s}
+summary.n::after{margin-left:auto}details[open]>summary::after{transform:rotate(225deg);margin-bottom:-4px}
+details>.in{padding-left:20px}.in details,.in .row{min-height:48px}
 
-  /* help mode */
-  #helpToggle.on{background:var(--accent);border-color:var(--accent);color:#2a2008}
-  body.help [data-help]{cursor:help; position:relative;
-    outline:1px dashed var(--accent-dim); outline-offset:3px; border-radius:4px}
-  .tip{position:fixed; z-index:50; max-width:290px; background:#120c08;
-    border:1px solid var(--accent-dim); border-radius:10px; padding:11px 13px;
-    font-size:13px; line-height:1.45; color:var(--ink); pointer-events:none;
-    box-shadow:0 8px 30px rgba(0,0,0,.5); opacity:0; transition:opacity .12s}
-  .tip.show{opacity:1}
-  .tip .tt{display:block; font-weight:700; color:var(--accent); margin-bottom:3px;
-    font-family:var(--display); font-size:14px}
+/* player, toast, dialog */
+.dock{position:sticky;bottom:16px;display:flex;align-items:center;gap:14px;margin-top:20px;padding:12px 14px;border-radius:14px;background:var(--ink);color:var(--bg);box-shadow:0 8px 28px #0005;z-index:5}
+.dock>div{flex:1}.dt{display:flex;justify-content:space-between;gap:10px;white-space:nowrap;font-variant-numeric:tabular-nums}.dock b{font-weight:500;overflow:hidden;text-overflow:ellipsis}.dock p{font-size:14px}.dock p:empty{display:none}
+.dock input{height:22px;accent-color:var(--bg)}
+.dock .btn,.dock .ib{background:none;color:inherit;border-color:var(--dim)}.dock .ib:hover,.dock .btn:hover{background:var(--bg);color:var(--ink)}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);display:flex;gap:9px;align-items:center;background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:10px;font-weight:500;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20;width:max-content;max-width:calc(100vw - 32px)}
+.toast.on{opacity:1}
+dialog{border:0;border-radius:16px;padding:24px;max-width:min(440px,calc(100vw - 32px));background:var(--panel);color:var(--ink)}
+dialog::backdrop{background:#0009}dialog h2{font:600 24px/1.2 var(--num);margin-bottom:8px}
 
-  /* level meter */
-  .gbar{position:relative; height:30px; background:var(--panel2);
-    border:1px solid var(--line); border-radius:9px; overflow:hidden}
-  .gfill{position:absolute; top:0; bottom:0; left:0;
-    background:linear-gradient(90deg,var(--accent-dim),var(--accent)); transition:width .15s; opacity:.85}
-  .mk{position:absolute; top:0; bottom:0; width:2px; transition:left .3s}
-  .mk.amb{background:var(--dim)}
-  .mk.trg{background:var(--warn); box-shadow:0 0 0 1px rgba(0,0,0,.35)}
-  .mscale{display:flex; justify-content:space-between; font-family:var(--mono);
-    font-size:10.5px; color:var(--faint); margin-top:4px}
-  .gverdict{font-family:var(--display); font-weight:700; font-size:19px; margin:12px 0 4px}
-  .gverdict.good{color:var(--good)} .gverdict.warn{color:var(--warn)}
-  .gverdict.bad{color:#e08a7a} .gverdict.dim{color:var(--dim)}
-  .gadvice{font-size:13.5px; color:var(--dim); line-height:1.5; min-height:38px}
-  .gnums{display:flex; gap:16px; flex-wrap:wrap; margin-top:10px; font-family:var(--mono);
-    font-size:12.5px; color:var(--faint)}
-  .gnums b{color:var(--ink); font-weight:500}
-  .gnums.sep{margin-top:8px; padding-top:8px; border-top:1px solid var(--line)}
-
-  /* SD card */
-  .sdstate{display:flex; align-items:center; gap:10px; font-weight:600; font-size:14.5px}
-  .sdstate .dot{width:10px; height:10px; border-radius:50%; background:var(--faint); flex:none}
-  .sdstate.on .dot{background:var(--good); box-shadow:0 0 0 4px rgba(139,166,69,.15)}
-  .sdstate.off .dot{background:var(--bad); box-shadow:0 0 0 4px rgba(193,84,60,.15)}
-  .sdstate.off{color:#e08a7a}
-  .sdstate .sdtxt{flex:1; min-width:0}
-  .sdstate .nx{color:var(--faint); font-weight:500; font-size:13px; white-space:nowrap}
-  .sdstate .btn{padding:5px 12px; font-size:12.5px; flex:none}
-  .files{margin-top:14px; max-height:300px; overflow:auto; border:1px solid var(--line); border-radius:9px}
-  .files .fh{padding:8px 12px; font-size:11px; letter-spacing:.05em; text-transform:uppercase;
-    color:var(--dim); font-weight:600; background:var(--panel2); border-bottom:1px solid var(--line)}
-  .files .fr{display:flex; align-items:center; gap:10px; padding:7px 12px;
-    border-bottom:1px solid rgba(63,49,37,.6); font-family:var(--mono); font-size:12.5px}
-  .files .fr:last-child{border-bottom:0}
-  .files .fr a{color:var(--accent); text-decoration:none}
-  .files .fr a:hover{text-decoration:underline}
-  .files .fr .sz{margin-left:auto; color:var(--faint)}
-  .files button.mo{background:none; border:0; color:var(--accent); cursor:pointer;
-    font-family:var(--mono); font-size:12.5px; padding:0}
-  .files .sub2{padding-left:22px}
-
-  /* log viewer table */
-  #logTable th{position:sticky;top:0;background:var(--panel2);color:var(--dim);
-    font-family:var(--body);font-weight:600;font-size:11px;letter-spacing:.05em;
-    text-transform:uppercase;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
-  #logTable td{padding:7px 10px;border-bottom:1px solid rgba(63,49,37,.6);
-    font-family:var(--mono);font-size:12px;color:var(--ink);white-space:nowrap}
-  #logTable tr:last-child td{border-bottom:0}
-
-  h1 .ver{font-family:var(--mono); font-size:12px; font-weight:500; color:var(--accent);
-    border:1px solid var(--accent-dim); border-radius:20px; padding:2px 9px; letter-spacing:.04em}
-  h1 .ver:empty{display:none}
-  .rec.live{color:#f0a8a3; border-color:rgba(193,84,60,.6)}
-  .rec.live::before{animation:pulse 1s infinite}
-
-  /* chime events */
-  .recline{display:flex; align-items:center; gap:9px; font-size:13.5px; color:var(--dim); margin-bottom:12px}
-  .recdot{width:10px; height:10px; border-radius:50%; background:var(--faint); flex:none}
-  .recdot.on{background:var(--bad); box-shadow:0 0 0 4px rgba(193,84,60,.18); animation:pulse 1s infinite}
-  @keyframes pulse{50%{opacity:.35}}
-  audio{display:block; width:100%; height:38px; margin-bottom:12px}
-  audio[hidden],.nowplay[hidden]{display:none}
-  .nowplay{font-family:var(--mono); font-size:12px; color:var(--dim); margin:-4px 0 8px;
-    display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px}
-  .nowplay .btn{font-family:var(--body)}
-  #learnClipSt{font-family:var(--body); font-size:13px; flex-basis:100%}
-  #learnClipSt:empty{display:none}
-  button.btn.sm{padding:5px 12px; font-size:12.5px}
-  .evlist{max-height:340px; overflow:auto; border:1px solid var(--line); border-radius:9px}
-  .ev{display:grid; grid-template-columns:76px 72px 1fr auto; align-items:center; gap:8px;
-    padding:9px 12px; border-bottom:1px solid rgba(63,49,37,.6)}
-  .ev:last-child{border-bottom:0}
-  .ev.now{background:var(--accent-soft)}
-  .ev.playing{background:rgba(139,166,69,.12)}
-  .ev .evt{font-family:var(--mono); font-size:13px; line-height:1.25}
-  .ev .evt small{display:block; color:var(--faint); font-size:11px}
-  .ev .evn{font-family:var(--display); font-size:24px; font-weight:700; line-height:1; white-space:nowrap}
-  .ev .evn small{font-family:var(--body); font-size:10px; color:var(--faint); font-weight:600;
-    letter-spacing:.05em; text-transform:uppercase; margin-left:4px}
-  .ev .evm{font-family:var(--mono); font-size:12px; color:var(--dim); min-width:0}
-  @media(max-width:520px){         /* phone: the figures get a line of their own */
-    .ev{grid-template-columns:76px 1fr auto}
-    .ev .eva{grid-column:3; grid-row:1}
-    .ev .evm{grid-column:1/-1; grid-row:2}
-  }
-  .ctl output{white-space:nowrap}
-  .ev .eva{display:flex; gap:6px}
-  .ev .eva button,.ev .eva a,.files button.pl{background:var(--panel2); border:1px solid var(--line);
-    color:var(--accent); border-radius:7px; width:32px; height:30px; display:inline-flex;
-    align-items:center; justify-content:center; cursor:pointer; text-decoration:none; font-size:13px; padding:0}
-  .ev .eva button:hover,.ev .eva a:hover,.files button.pl:hover{border-color:var(--accent-dim); background:var(--accent-soft)}
-  .ev .eva .na{color:var(--faint); font-size:11.5px; font-family:var(--mono)}
-  .ev .eva button.del{color:var(--faint)}
-  .ev .eva button.del:hover{color:var(--bad); border-color:var(--bad); background:rgba(193,84,60,.12)}
-  .ev.gone{opacity:.45}
-  .files button.pl{width:26px; height:22px; font-size:11px}
-  .evempty{padding:14px 12px; color:var(--faint); font-size:13px}
-  .opts{display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center;
-    margin-top:14px; padding-top:14px; border-top:1px solid var(--line)}
-  .opts label{font-size:12px; color:var(--faint); font-weight:500; display:flex; align-items:center; gap:8px}
-
-  /* spectrum */
-  #spec,#wf{height:150px}
-  .specgap{margin-top:8px}
-
-  /* clock (ticks) */
-  .grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}   /* long notes shorten, never widen the page */
-  .stat .v small{font-family:var(--body); font-size:13px; font-weight:600; color:var(--dim);
-    margin-left:4px; letter-spacing:0}
-  .tkplot{margin-top:14px}
-  #tkPlot{height:160px}
-  .sdstate.wait .dot{background:var(--warn); box-shadow:0 0 0 4px rgba(214,145,40,.15)}
+@media(max-width:1060px){
+  .app{grid-template-columns:86px minmax(0,1fr)}.rail{padding:16px 7px}.logo{justify-content:center;padding:0 0 12px}.logo span{display:none}
+  .rail a{flex-direction:column;justify-content:center;gap:3px;min-height:60px;padding:0;font-size:13px}
+  .main{padding:0 20px 48px}
+  .two{grid-template-columns:minmax(0,1fr)}
+  .big{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 0}.big div:nth-child(odd){padding-left:0;border:0}
+}
+@media(max-width:640px){
+  .app{display:block}.main{padding:0 16px 104px}
+  .rail{position:fixed;top:auto;bottom:0;left:0;right:0;height:auto;flex-direction:row;gap:0;padding:4px 6px calc(4px + env(safe-area-inset-bottom,0px));border:0;border-top:1px solid var(--line);z-index:10}
+  .logo,.rail .last{display:none}.rail a{flex:1;min-height:54px}
+  #gear{display:inline-grid}.now,.wide{display:none}.bar{min-height:66px;gap:8px}.bar h1{font-size:25px}
+  .hero{grid-template-columns:minmax(0,1fr);justify-items:center;padding:20px 18px 22px;gap:16px}.hero .dial{width:min(68vw,250px)}.hero>div:last-child{width:100%}.hero h2{font-size:36px}
+  .figs{gap:10px;margin-top:18px}.figs dd{font-size:23px}.figs small{font-size:13px}
+  .card{padding:16px}.view,.col,.two{gap:14px}
+  .health{grid-template-columns:minmax(0,1fr);gap:10px}
+  .ev{grid-template-columns:44px minmax(0,1fr) auto;gap:4px 12px}.ev>.m{grid-column:2/-1;grid-row:2}.ev .a{grid-row:1;grid-column:3}
+  .big dd{font-size:32px}.big div{padding:0 14px}
+  .dock{bottom:76px;flex-wrap:wrap}.dock .btn{order:3;width:100%}.toast{bottom:84px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 </style></head>
 <body>
-<div class="topbar"></div>
-<div class="wrap">
-  <header>
-    <h1>Clockerator <span class="ver" id="ver"></span></h1>
-    <div class="hdr-r">
-      <span class="rec" id="rec" data-help="tt:Logging|Green when chimes and levels are being saved to the SD card; red-pulsing while a chime is being recorded as sound. Red means nothing is being saved: no card, a card error, or no network time yet.">SD</span>
-      <button class="btn" id="helpToggle" title="Explain controls">? Help</button>
-      <div class="clock" id="clock">--:--:--</div>
-    </div>
-  </header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7M5.5 9.5V20h13V9.5M10 20v-6h4v6"/></symbol>
+<symbol id="bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0112 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9M10 20.5a2.2 2.2 0 004 0"/></symbol>
+<symbol id="pend" viewBox="0 0 24 24"><path d="M5 3h14M12 3l4 12"/><circle cx="17" cy="18" r="3"/><path d="M7 20a14 14 0 003 1"/></symbol>
+<symbol id="wave" viewBox="0 0 24 24"><path d="M3 12h2M8 7v10M12 3v18M16 8v8M19 12h2"/></symbol>
+<symbol id="card" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM10 3v4M14 3.5V8"/></symbol>
+<symbol id="cog" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+<symbol id="stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7z" fill="currentColor"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
+<symbol id="bin" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13"/></symbol>
+<symbol id="ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.8 2.7L16 9.5"/></symbol>
+<symbol id="alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17v.1"/></symbol>
+<symbol id="ask" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-1 .8-1.5 1.2-1.5 2.3M12 17v.1"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0013 0M12 18v3"/></symbol>
+<symbol id="net" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0118 0M6.5 13a8 8 0 0111 0M10 16.5a3 3 0 014 0M12 20v.1"/></symbol>
+</defs></svg>
 
-  <div class="cols">
+<div class="app">
+<nav class="rail" aria-label="Main">
+  <div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="var(--steel)"/><path d="M16 8v8l5 4" stroke="var(--on)" stroke-width="2.8" fill="none" stroke-linecap="round"/></svg><span>Clockerator</span></div>
+  <a href="#overview"><svg class="i"><use href="#home"/></svg>Overview</a>
+  <a href="#chimes"><svg class="i"><use href="#bell"/></svg>Chimes</a>
+  <a href="#timing"><svg class="i"><use href="#pend"/></svg>Timing</a>
+  <a href="#sound"><svg class="i"><use href="#wave"/></svg>Sound</a>
+  <a href="#records"><svg class="i"><use href="#card"/></svg>Records</a>
+  <a href="#device" class="last"><svg class="i"><use href="#cog"/></svg>Device</a>
+</nav>
+<div class="main">
+  <header class="bar"><h1 id="title">Overview</h1><span class="now" id="now"></span><span class="chip" id="chip" role="status">Connecting&hellip;</span>
+    <button class="ib" id="help" aria-pressed="false" aria-label="Explain this page" title="Explain this page"><svg class="i"><use href="#ask"/></svg></button>
+    <a class="ib" id="gear" href="#device" aria-label="Device settings" title="Device settings"><svg class="i"><use href="#cog"/></svg></a></header>
+  <main>
+
+  <section class="view" data-v="overview">
+    <div class="hero" id="hero"><div class="dial"><svg id="dial" viewBox="0 0 400 400" role="img" aria-label="Clock dial showing the device time"></svg></div>
+      <div><h2 id="heroH">Clockerator</h2><p id="heroP">Connecting to the device&hellip;</p><dl class="figs" id="figs"></dl></div></div>
+    <div class="card"><div class="hd"><h2>Chimes in the last 24 hours</h2><span id="daySum"></span></div>
+      <p class="hp">Each bar is one hour, from 5 minutes before it, so a clock that runs a little fast still counts for the right hour. Its height is the number of strikes heard. Select a bar to listen to the recording. An empty hour means nothing was heard, or the device was off.</p>
+      <div class="day" id="day"></div><div class="hrs" id="hrs" aria-hidden="true"></div></div>
+    <div class="two eq">
+      <div class="card"><div class="hd"><h2>Listening now</h2><span id="lvNow"></span><button class="ib" id="hold" aria-pressed="false" aria-label="Pause the live plot" title="Pause"><svg class="i"><use href="#pause"/></svg></button></div>
+        <p class="hp">How far the sound rises above the room&rsquo;s background, in real time. Small regular marks are the clock&rsquo;s ticks. Anything that rises above the red line can count as a strike.</p>
+        <div class="plot"><canvas class="scope" data-h="220" role="img" aria-label="Live sound level above the background, with the chime threshold"></canvas></div>
+        <div class="acts"><a class="link" href="#chimes">Adjust what counts as a chime</a></div>
+        <details style="margin-top:12px"><summary class="n">Plot options</summary><div>
+          <label class="row" for="xwin"><span>Time shown<small id="winNote">25 ms steps</small></span><select id="xwin"><option value="400">10 seconds</option><option value="1200" selected>30 seconds</option><option value="2400">1 minute</option><option value="4800">2 minutes</option><option value="12000">5 minutes</option><option value="-900">15 minutes</option><option value="-1800">30 minutes</option><option value="-3600">1 hour</option></select></label>
+          <label class="row" for="ymode"><span>Scale<small>Decibels show quiet and loud at once</small></span><select id="ymode"><option value="log" selected>Decibels</option><option value="lin">Pascals</option></select></label>
+          <label class="row" for="yscale"><span>Top of the plot</span><select id="yscale"><option value="auto" selected>Automatic</option><option value="0.1">74 dB (0.1 Pa)</option><option value="0.3">84 dB (0.3 Pa)</option><option value="1">94 dB (1 Pa)</option><option value="3">104 dB (3 Pa)</option><option value="10">114 dB (10 Pa)</option><option value="30">124 dB (30 Pa)</option></select></label></div></details></div>
+      <div class="card"><div class="hd"><h2>Latest chimes</h2><a class="link" href="#chimes">All chimes</a></div><div id="latest"></div></div>
+    </div>
+    <div class="health" id="health"></div>
+  </section>
+
+  <section class="view" data-v="chimes" hidden><div class="two">
+    <div class="card"><div class="hd"><h2>Recorded chimes</h2><button class="btn" id="recTest"><svg class="i"><use href="#mic"/></svg><span id="recTestT" style="color:inherit;font-size:inherit">Record 10 s test</span></button></div>
+      <p class="hp">Strikes that follow each other are grouped into one chime and saved as a sound clip, starting a quarter second before the first strike. Delete one if something else set it off, such as a door: its lines in the logs and its recording go too. While a recording is open, &ldquo;Learn this pitch&rdquo; takes the chime&rsquo;s pitch from it. The test clip is the quickest way to check where the microphone sits.</p>
+      <p class="note" id="recMsg" style="margin-bottom:12px"></p><p class="note" id="evInfo" aria-live="polite" style="margin-bottom:12px"></p>
+      <div id="list"></div><div class="acts"><button class="btn" id="more">Show older</button></div></div>
     <div class="col">
+      <div class="card"><div class="hd"><h2>What counts as a chime</h2></div>
+        <p class="hp">Drag the threshold while watching the plot. It should sit below your quietest strike and well above ticks and voices. Lower it to catch softer strikes.</p>
+        <div class="plot"><canvas class="scope" data-h="170" role="img" aria-label="Live sound level above the background, with the chime threshold"></canvas></div>
+        <div class="st" id="thrSay"></div>
+        <div class="sl"><label for="thr">Threshold <output id="thrV"></output></label><input type="range" id="thr" min="50" max="120" step="0.5"><small id="thrPa"></small></div>
+        <div class="sl"><label for="ref">Pause between strikes <output id="refV"></output></label><input type="range" id="ref" min="200" max="4000" step="100"><small>One strike can&rsquo;t count twice within this time. Set it just under the time between strikes.</small></div>
+        <div class="sl"><label for="rise">Sudden rise <output id="riseV"></output></label><input type="range" id="rise" min="0" max="20" step="1"><small>A strike must jump this far above the last 0.1 s, so one that is still ringing doesn&rsquo;t count again. Lower it if soft strikes are missed; 0 turns it off.</small></div>
+        <div class="save" id="save" hidden><span>Not saved yet</span><button class="btn" id="undo">Undo</button><button class="btn go" id="apply">Save</button></div>
+        <label class="row" for="tone"><span>Only this clock&rsquo;s pitch<small id="learnSt">Learn the pitch first</small></span><input type="checkbox" role="switch" class="sw" id="tone"></label>
+        <p class="hp">With this on, a sound only counts if it matches the learned pitch, which rules out most other noises. Learn it from the next strike here, or from a recording: play one, then press &ldquo;Learn this pitch&rdquo;.</p>
+        <div class="acts"><button class="btn" id="learn">Learn from the next strike</button></div></div>
+      <div class="card"><div class="hd"><h2>Recording</h2></div>
+        <label class="row" for="recEn"><span>Record every chime<small>About 20 KB for each second of sound</small></span><input type="checkbox" role="switch" class="sw" id="recEn"></label>
+        <label class="row" for="evGap"><span>End a chime after<small>Silence longer than the pause between strikes</small></span><select id="evGap"><option value="3">3 s</option><option value="4">4 s</option><option value="6">6 s</option><option value="8">8 s</option><option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option></select></label>
+        <label class="row" for="recMax"><span>Longest clip<small>A longer chime continues in a new file</small></span><select id="recMax"><option value="30">30 s</option><option value="60">60 s</option><option value="90">90 s</option><option value="120">120 s</option><option value="180">180 s</option><option value="300">300 s</option></select></label></div>
+    </div></div></section>
 
-      <div class="panel">
-        <h2 data-help="tt:Live signal|How far the sound rises above the room&rsquo;s background, in real time. Spikes crossing the amber line count as chime candidates.">Live signal</h2>
-        <div class="scope"><canvas id="scope" width="728" height="200" role="img" aria-label="Live sound level above background, with the chime threshold"></canvas></div>
-        <div class="scopectl">
-          <span class="pair"><label for="ymode">Scale</label>
-          <select id="ymode">
-            <option value="lin">Linear (Pa)</option>
-            <option value="log" selected>Log (dB)</option>
-          </select></span>
-          <span class="pair"><label for="yscale">Y max</label>
-          <select id="yscale">
-            <option value="auto" selected>Auto</option>
-            <option value="0.1">0.1 Pa (74 dB)</option>
-            <option value="0.3">0.3 Pa (84 dB)</option>
-            <option value="1">1 Pa (94 dB)</option>
-            <option value="3">3 Pa (104 dB)</option>
-            <option value="10">10 Pa (114 dB)</option>
-            <option value="30">30 Pa (124 dB)</option>
-          </select></span>
-          <span class="pair"><label for="xwin">Window</label>
-          <select id="xwin" data-help="tt:Time window|How much history the plot shows. Shorter windows make individual chimes easier to see; longer ones show the pattern of a whole strike sequence.">
-            <option value="400">10 s</option>
-            <option value="1200" selected>30 s</option>
-            <option value="2400">1 min</option>
-            <option value="4800">2 min</option>
-            <option value="12000">5 min</option>
-            <option value="-900">15 min</option>
-            <option value="-1800">30 min</option>
-            <option value="-3600">1 hour</option>
-          </select></span>
-          <span class="win" id="winNote">25 ms bins</span>
-        </div>
-        <div class="grid four" style="margin-top:16px">
-          <div class="stat" data-help="tt:Strikes|Strikes detected since the device last started. Each one is a row in the chime log."><div class="k">Strikes</div><div class="v" id="chimes">0</div><div class="s">since start-up</div></div>
-          <div class="stat" data-help="tt:Last strike|How long ago the clock last struck, and that strike&rsquo;s peak level."><div class="k">Last strike</div><div class="v" id="last">&mdash;</div><div class="s" id="lastS">&nbsp;</div></div>
-          <div class="stat" data-help="tt:Level|Current sound level at the microphone in dB SPL, and the room&rsquo;s background level. A quiet room reads about 35&ndash;45 dB."><div class="k">Level</div><div class="v" id="lvl">&mdash;</div><div class="s" id="lvlS">&nbsp;</div></div>
-          <div class="stat" data-help="tt:Pitch|Strongest frequency of the last strike, and the nearest musical note. Every strike&rsquo;s pitch is saved in the chime log."><div class="k">Pitch</div><div class="v" id="pitch">&mdash;</div><div class="s" id="pitchS">&nbsp;</div></div>
-        </div>
-      </div>
+  <section class="view" data-v="timing" hidden>
+    <div class="card"><div class="hd"><h2 id="tkH">Checking&hellip;</h2><span id="tkSince"></span></div>
+      <p class="hp">The microphone times every tick to about a tenth of a millisecond. The rate is how many seconds a day the clock gains (+) or loses (&minus;). Use the 10-minute figure while adjusting the pendulum. The day figure includes the change from day to night and is the one to judge by.</p>
+      <dl class="big" id="big"></dl></div>
+    <div class="two">
+      <div class="card"><div class="hd"><h2>Every beat, last two minutes</h2></div>
+        <p class="hp">Each mark is one beat, early or late against a perfect clock. A line that falls means the clock is gaining, one that rises means it is losing, and flat means it keeps time. The gap between the two rows is the beat difference; a spread-out cloud means an uneven movement. Marks along the bottom are beats that weren&rsquo;t heard.</p>
+        <div class="plot"><canvas id="beats" data-h="250" role="img" aria-label="Timing of each beat against a perfect clock over two minutes"></canvas></div>
+        <div class="key"><span><i class="f"></i>tick</span><span><i></i>tock</span><span id="slope"></span></div></div>
+      <div class="col">
+        <div class="card" id="beatC"><div class="hd"><h2>Is it in beat?</h2></div>
+          <p class="hp">The two gaps should be equal; up to about 1&nbsp;% of the beat is fine. A clock far out of beat limps and may stop. Bend or slide the crutch (the arm that drives the pendulum), or level the case, a little at a time while watching this.</p>
+          <div class="bal" id="bal"></div><div class="st" id="beatSay"></div></div>
+        <div class="card"><div class="hd"><h2 id="advH">To regulate it</h2></div><p id="adv"></p></div>
+      </div></div>
+    <div class="two">
+      <div class="card"><div class="hd"><h2>Details</h2><button class="btn" data-x="ticks"><svg class="i"><use href="#down"/></svg>Clock rate (Excel)</button></div>
+        <div class="row"><span>Beat length</span><b id="tkBeat">&mdash;</b></div>
+        <div class="row"><span>Steadiness<small>Typical scatter of one beat</small></span><b id="tkSpread">&mdash;</b></div>
+        <div class="row"><span>Tick loudness<small>Above the room&rsquo;s background. Under about 6 dB ticks get lost in noise.</small></span><b id="tkLvl">&mdash;</b></div>
+        <div class="row"><span>Beats not heard<small>In the last minute</small></span><b id="tkMiss">&mdash;</b></div>
+        <div class="row"><span>Device&rsquo;s own clock<small id="tkCalS">Checked against internet time and corrected</small></span><b id="tkCal">&mdash;</b></div></div>
+      <div class="card"><div class="hd"><h2>Tick settings</h2></div>
+        <p class="hp">Ticks are only looked for near the beat set here, so set it to your clock&rsquo;s: the time from tick to tock. Sounds out of step with the clock are ignored even at a low sensitivity setting. Changing anything here starts the measurement again.</p>
+        <label class="row" for="tkOn"><span>Follow the ticks<small>Off frees a little memory</small></span><input type="checkbox" role="switch" class="sw" id="tkOn"></label>
+        <label class="row" for="tkBeatSel"><span>Beat<small>1 s suits a 1 m pendulum</small></span><select id="tkBeatSel"><option value="0.5">0.5 s</option><option value="0.75">0.75 s</option><option value="1">1 s</option><option value="1.25">1.25 s</option><option value="1.5">1.5 s</option><option value="2">2 s</option></select></label>
+        <label class="row" for="tkDbSel"><span>Sensitivity<small>Lower hears quieter ticks</small></span><select id="tkDbSel"><option value="4">4 dB</option><option value="5">5 dB</option><option value="6">6 dB</option><option value="8">8 dB</option><option value="10">10 dB</option><option value="12">12 dB</option></select></label></div>
+    </div></section>
 
-      <div class="panel" id="evPanel">
-        <h2 data-help="tt:Chime events|Each time the clock chimes, its strikes are grouped into one event (strikes closer together than the event gap) and recorded as a sound clip on the SD card, starting a quarter second before the first strike. Newest first; press &#9654; to listen, &#10515; to download the WAV, &#10005; to delete the event (its rows in the logs and its recording), e.g. a door slam that was taken for a strike. While a recording plays, &ldquo;Learn chime from this&rdquo; takes the chime&rsquo;s pitch from it.">Chime events</h2>
-        <div class="recline"><span class="recdot" id="recDot"></span><span id="recMsg">checking&hellip;</span></div>
-        <audio id="player" controls preload="none" hidden></audio>
-        <div class="nowplay" id="nowPlay" hidden><span id="nowPlayT"></span>
-          <button class="btn sm" id="learnClip" data-help="tt:Learn from this recording|Takes the pitch of the first strike in this recording as the chime&rsquo;s pitch, the same as Learn chime does with a live strike. Then turn on the Tone filter in Detection tuning to ignore other sounds.">Learn chime from this</button>
-          <span id="learnClipSt" aria-live="polite"></span></div>
-        <div class="evlist" id="evList"><div class="evempty">Loading&hellip;</div></div>
-        <div class="actions" style="margin-top:12px">
-          <button class="btn" id="recTest" data-help="tt:Test clip|Records 10 seconds right now and plays it back when done &mdash; the quickest way to check the microphone placement and how the clock will sound.">Record 10 s test clip</button>
-          <button class="btn" id="evHist" data-help="tt:Event history|The list above holds the events since the device started. This adds this month&rsquo;s and last month&rsquo;s events from the SD card, with their recordings.">Load history</button>
-          <span class="hk" id="evInfo"></span>
-        </div>
-        <div class="opts">
-          <label data-help="tt:Recording|Save a WAV clip of every chime event on the SD card (about 20 KB per second of sound, roughly 10&ndash;40 MB a day depending on how often the clock chimes).">Record
-            <select id="recEn"><option value="1">every chime</option><option value="0">off</option></select></label>
-          <label data-help="tt:Event gap|Strikes closer together than this belong to one event, and the recording runs on this long after the last strike. Longer than the pause between the clock&rsquo;s strikes; shorter than the time between chimes.">Event gap
-            <select id="evGap"><option>3</option><option>4</option><option>6</option><option>8</option><option>10</option><option>15</option><option>20</option></select> s</label>
-          <label data-help="tt:Longest clip|A recording is split into a new file after this long.">Longest clip
-            <select id="recMax"><option>30</option><option>60</option><option>90</option><option>120</option><option>180</option><option>300</option></select> s</label>
-        </div>
-      </div>
+  <section class="view" data-v="sound" hidden><div class="two">
+    <div class="card"><div class="hd"><h2>What it hears</h2><button class="btn go" id="specGo">Listen</button></div>
+      <p class="hp">Top: loudness by pitch right now, low notes on the left. Below: the same over time, low notes at the bottom, stronger colour is louder. A chime shows as bright lines that fade; dashed lines mark the learned pitch. It runs while this page is open and stops by itself after 10 minutes, to spare the device.</p>
+      <div class="plot"><canvas id="spec" data-h="200" role="img" aria-label="Sound level by frequency"></canvas></div>
+      <div class="plot" style="margin-top:10px"><canvas id="wf" data-h="200" role="img" aria-label="Frequency over time, stronger colour is louder"></canvas></div>
+      <div class="key"><span id="specPk"></span></div></div>
+    <div class="card"><div class="hd"><h2>Microphone</h2></div>
+      <p class="hp">The bar is the sound right now. The marks show the room&rsquo;s background and the level where a chime triggers. A quiet room reads about 35 to 45 dB. There is no gain to set: the microphone is calibrated.</p>
+      <div class="meter"><i id="mF"></i><u id="mR"><span>Room</span></u><u class="t" id="mT"><span>Chime</span></u></div>
+      <div class="sc"><span>30 dB</span><span>60</span><span><span>90</span><span>120 dB</span></span></div>
+      <div class="st" id="mSay"></div><p class="note" id="mAdvice" style="margin-bottom:10px"></p>
+      <div class="row"><span>Level now</span><b id="mLvl">&mdash;</b></div><div class="row"><span>Background</span><b id="mAmb">&mdash;</b></div>
+      <div class="row"><span>A chime triggers at</span><b id="mTrg">&mdash;</b></div>
+      <div class="row"><span>Last strikes</span><b id="mPk">&mdash;</b></div>
+      <details><summary class="n">Technical details</summary><div>
+        <p class="hp">Small losses now and then are harmless; a strike lasts seconds. About 50&nbsp;% or near 0&nbsp;% repeated frames are both normal. The microphone talks in one half of each frame; Auto finds it, so change the channel only if the level looks wrong.</p>
+        <div class="row"><span>Frames a second</span><b id="mSps">&mdash;</b></div><div class="row"><span>Longest gap</span><b id="mGap">&mdash;</b></div><div class="row"><span>Audio lost</span><b id="mLost">&mdash;</b></div>
+        <div class="row"><span>Audio rate</span><b id="mAud">&mdash;</b></div><div class="row"><span>Repeated frames</span><b id="mRep">&mdash;</b></div>
+        <label class="row" for="micCh"><span>Channel<small id="mCh"></small></span><select id="micCh"><option value="0">Auto</option><option value="1">Low half</option><option value="2">High half</option></select></label></div></details></div>
+  </div></section>
 
-      <div class="panel">
-        <h2>Detection tuning</h2>
-        <div class="ctl">
-          <label data-help="tt:Threshold|How far above the background a sound must rise to count as a chime, as a sound level. Lower = more sensitive. Aim for about two thirds of your quietest strike&rsquo;s peak. Goes up to 120 dB, the loudest the microphone can measure.">Threshold</label>
-          <input type="range" id="thr" min="50" max="120" step="0.5" aria-label="Threshold">
-          <output id="thrV">74.0 dB</output>
-        </div>
-        <div class="sub" id="thrPa">0.100 Pa above background</div>
-        <div class="ctl">
-          <label data-help="tt:Refractory|Dead time after a detected chime before another can register. Prevents one strike counting twice; set it just under the time between strikes.">Refractory</label>
-          <input type="range" id="ref" min="200" max="4000" step="100">
-          <output id="refV">1200 ms</output>
-        </div>
-        <div class="ctl">
-          <label data-help="tt:Onset rise|A chime must also jump this far above the quietest level of the previous 0.1 s. A real strike rises in a few ms; a strike that is still ringing only fades, so it can&rsquo;t count twice. 0 = off (level only). Lower it if soft strikes are missed.">Onset rise</label>
-          <input type="range" id="rise" min="0" max="20" step="1">
-          <output id="riseV">6 dB</output>
-        </div>
-        <div class="actions">
-          <button class="btn primary" id="apply">Apply &amp; save</button>
-          <span class="saved" id="saved">saved &#10003;</span>
-        </div>
-        <div class="actions" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
-          <button class="btn" id="learn" data-help="tt:Learn chime|Takes the pitch of the next strike (its two strongest frequencies) so the device can tell real chimes from other noises. To use a strike already recorded instead, play it under Chime events and press &ldquo;Learn chime from this&rdquo;.">Learn chime</button>
-          <span id="learnSt" style="font-size:13px;color:var(--dim)"></span>
-          <span class="toggle-label" data-help="tt:Tone filter|When on, a sound only counts as a chime if it matches the learned pitch. Learn a chime first.">Tone filter</span>
-          <select id="toneEn"><option value="0">Off</option><option value="1">On</option></select>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h2 data-help="tt:Log viewer|The chime log on the SD card, newest first (this month and last). Use the Excel/CSV buttons for the whole history.">Log viewer</h2>
-        <div class="actions" style="margin-bottom:12px">
-          <button class="btn primary" id="logLoad">Load chime log</button>
-          <span class="hk" id="logInfo"></span>
-        </div>
-        <div id="logWrap" style="max-height:330px;overflow:auto;border:1px solid var(--line);border-radius:9px;display:none">
-          <table id="logTable" style="width:100%;border-collapse:collapse;font-size:12.5px"></table>
-        </div>
-      </div>
-
+  <section class="view" data-v="records" hidden><div class="two">
+    <div class="col">
+      <div class="card"><div class="hd"><h2>Download</h2></div>
+        <p class="hp">Each download covers everything on the card, except the sound levels, which are one file a day. Excel files have real dates and numbers. Large logs take a while.</p>
+        <div class="row top"><span>Strike log<small>With loudness and pitch</small></span><span class="acts"><button class="btn" data-x="chimes" aria-label="Strike log, Excel"><svg class="i"><use href="#down"/></svg>Excel</button><a class="btn" href="/api/log" download="chimes.csv" aria-label="Strike log, CSV"><svg class="i"><use href="#down"/></svg>CSV</a></span></div>
+        <div class="row"><span>Chimes<small>One line for each chime</small></span><button class="btn" data-x="events" aria-label="Chimes, Excel"><svg class="i"><use href="#down"/></svg>Excel</button></div>
+        <div class="row"><span>Clock rate<small>One line a minute while it ticks</small></span><button class="btn" data-x="ticks" aria-label="Clock rate, Excel"><svg class="i"><use href="#down"/></svg>Excel</button></div>
+        <div class="row"><span>Today&rsquo;s sound levels<small>Loudest and average</small></span><a class="btn off" id="todayLvl" aria-label="Today's sound levels, CSV"><svg class="i"><use href="#down"/></svg>CSV</a></div></div>
+      <div class="card"><div class="hd"><h2>Strike log</h2><span id="logInfo"></span><button class="btn" id="logLoad">Show</button></div>
+        <p class="hp">The newest strikes on the card. &ldquo;From the hour&rdquo; is how many seconds before (&minus;) or after (+) the full hour a strike came.</p>
+        <div class="scroll"><table id="logTable"></table></div></div>
     </div>
     <div class="col">
+      <div class="card"><div class="hd"><h2>SD card</h2><button class="btn" id="sdBench">Speed test</button></div>
+        <p class="hp">Everything is saved every 30 seconds as CSV files that open in Excel straight off the card, one file a month for strikes, chimes and ticks and one a day for sound levels. Recordings are WAV files, one folder a day. The speed test writes and reads 256 KB; recording needs about 20 KB/s.</p>
+        <div class="st" id="sdSay" style="margin-top:0"></div>
+        <div class="acts" id="sdRetryBox" hidden style="margin-bottom:12px"><button class="btn" id="sdRetry">Check now</button></div>
+        <p class="note" id="sdInfo" aria-live="polite" style="margin-bottom:8px"></p>
+        <div class="row"><span>Size</span><b id="sdCard">&mdash;</b></div>
+        <div class="row"><span>Last saved</span><b id="sdLast">&mdash;</b></div>
+        <div class="row"><span>Waiting to be saved</span><b id="sdPend">&mdash;</b></div>
+        <div class="row"><span>Saved since start-up</span><b id="sdSaved">&mdash;</b></div>
+        <div class="row"><span>Write errors</span><b id="sdErr">&mdash;</b></div>
+        <label class="row" for="lvlSec"><span>Sound level log<small>Loudest and average. Every second is about 2.6 MB a day.</small></span><select id="lvlSec"><option value="0">Off</option><option value="1">Every second</option><option value="5">Every 5 s</option><option value="10">Every 10 s</option><option value="60">Every minute</option></select></label></div>
+      <div class="card"><div class="hd"><h2>Files</h2><button class="btn" id="filesGo">Show</button></div><div id="files"></div></div>
+    </div></div></section>
 
-      <div class="panel" id="tkPanel">
-        <h2 data-help="tt:Clock|The clock&rsquo;s own ticking, timed by the microphone to about a tenth of a millisecond. From it: how many seconds a day the clock gains or loses, whether its tick and tock are evenly spaced (in beat), and when it stops. The rate shows a few minutes after the ticks are found; the day figure after half an hour.">Clock</h2>
-        <div class="sdstate" id="tkState"><span class="dot"></span>
-          <span class="sdtxt"><span id="tkMsg">checking&hellip;</span> <span class="nx" id="tkSince"></span></span></div>
-        <div class="grid two" style="margin-top:14px">
-          <div class="stat" data-help="tt:Rate now|Seconds a day the clock is gaining (+, running fast) or losing (&minus;, slow), over the last 10 minutes. Use it while regulating: move the pendulum bob a little, wait 10 minutes, read again. Lowering the bob slows the clock; raising it speeds it up."><div class="k">Rate now</div><div class="v" id="tkRate">&mdash;</div><div class="s" id="tkRateS">&nbsp;</div></div>
-          <div class="stat" data-help="tt:Over the day|The same, over up to the last 24 hours: what the clock really does, day and night. Starts after half an hour of ticking."><div class="k">Over the day</div><div class="v" id="tkR24">&mdash;</div><div class="s" id="tkR24S">&nbsp;</div></div>
-          <div class="stat" data-help="tt:Beat|A clock in beat has its tick and tock evenly spaced. This is how much longer the gap from tick to tock is than from tock to tick (the tick is the louder of the two). Under about 1&nbsp;% of the beat is in beat; a clock far out of beat limps and may stop. It is set by bending or sliding the crutch (the arm that drives the pendulum) or by levelling the case: change it a little at a time and watch this number.">
-            <div class="k">Beat</div><div class="v" id="tkDiff">&mdash;</div><div class="s" id="tkDiffS">&nbsp;</div></div>
-          <div class="stat" data-help="tt:Tick|How far the ticks rise above the room&rsquo;s background. Under about 6 dB they get lost in the noise: move the microphone closer to the movement, or lower Sensitivity below."><div class="k">Tick</div><div class="v" id="tkLvl">&mdash;</div><div class="s" id="tkLvlS">&nbsp;</div></div>
-        </div>
-        <div class="scope tkplot" data-help="tt:Timing|Each dot is one beat: how early (lower) or late (higher) it came compared with a perfect clock, over the last two minutes. Gold = tick, pale = tock. A line sloping down = the clock is gaining, up = losing, flat = keeping time. The gap between the two rows is the beat difference; a spread-out cloud = an uneven movement. Marks at the bottom are beats not heard (a chime, a noise).">
-          <canvas id="tkPlot" width="400" height="160" role="img" aria-label="Timing of each beat against a perfect clock"></canvas></div>
-        <div class="gnums">
-          <span>beat <b id="tkBeat">&mdash;</b></span>
-          <span data-help="tt:Tick&rarr;tock / tock&rarr;tick|The two gaps between beats, ms. Equal = in beat.">tick&rarr;tock / tock&rarr;tick <b id="tkIv">&mdash;</b></span>
-          <span>gained <b id="tkGain">&mdash;</b></span>
-          <span>steadiness <b id="tkSpread">&mdash;</b></span>
-        </div>
-        <div class="gnums sep" data-help="tt:Board clock|The rate is measured with the device&rsquo;s own crystal, which can be off by up to about 2 seconds a day. The device checks it against internet time every hour and corrects for it; after a few hours that error is gone. The result is kept for the next start-up.">
-          <span>board clock <b id="tkCal">&mdash;</b></span>
-        </div>
-        <div class="opts">
-          <label data-help="tt:Ticks|Follow the clock&rsquo;s ticks. Off frees a little memory and stops the tick log.">Ticks
-            <select id="tkOn"><option value="1">on</option><option value="0">off</option></select></label>
-          <label data-help="tt:Beat|The time from tick to tock. A long-case (grandfather) clock with a 1 m seconds pendulum beats once a second. Ticks are only looked for near this beat, and the rate is measured against it, so set it to your clock&rsquo;s.">Beat
-            <select id="tkBeatSel"><option value="0.5">0.5 s</option><option value="0.75">0.75 s</option><option value="1">1 s</option><option value="1.25">1.25 s</option><option value="1.5">1.5 s</option><option value="2">2 s</option></select></label>
-          <label data-help="tt:Sensitivity|How far above the background a sound must rise to be taken as a tick. Lower picks up quieter ticks but also more noise; the tracker ignores sounds out of step with the clock.">Sensitivity
-            <select id="tkDbSel"><option value="4">4 dB</option><option value="5">5 dB</option><option value="6">6 dB</option><option value="8">8 dB</option><option value="10">10 dB</option><option value="12">12 dB</option></select></label>
-          <span class="saved" id="tkSaved">saved &#10003;</span>
-        </div>
-      </div>
+  <section class="view" data-v="device" hidden><div class="two">
+    <div class="col"><div class="card"><div class="hd"><h2>Time and colours</h2></div>
+      <label class="row" for="tzSel"><span>Time zone<small>For the logs and file names. Daylight saving is handled.</small></span><select id="tzSel">
+        <option value="PST8PDT,M3.2.0,M11.1.0">US Pacific</option><option value="MST7MDT,M3.2.0,M11.1.0">US Mountain</option><option value="MST7">US Arizona</option><option value="CST6CDT,M3.2.0,M11.1.0">US Central</option><option value="EST5EDT,M3.2.0,M11.1.0">US Eastern</option><option value="AKST9AKDT,M3.2.0,M11.1.0">Alaska</option><option value="HST10">Hawaii</option><option value="GMT0BST,M3.5.0/1,M10.5.0">UK / Ireland</option><option value="CET-1CEST,M3.5.0,M10.5.0/3">Central Europe</option><option value="EET-2EEST,M3.5.0/3,M10.5.0/4">Eastern Europe</option><option value="AEST-10AEDT,M10.1.0,M4.1.0/3">Australia Eastern</option><option value="NZST-12NZDT,M9.5.0,M4.1.0/3">New Zealand</option><option value="UTC0">UTC</option></select></label>
+      <div class="row"><span>Device time<small>Should match the real time</small></span><b id="tzNow">&mdash;</b></div>
+      <label class="row" for="look"><span>Colours<small>For this browser only</small></span><select id="look"><option value="">Automatic</option><option value="light">Enamel (light)</option><option value="dark">Night (dark)</option><option value="brass">Brass &amp; walnut</option></select></label></div>
+    <div class="card"><div class="hd"><h2>Firmware</h2><span id="fw"></span></div>
+      <p class="hp">Installing takes a compiled .bin file (in the Arduino IDE: Sketch, Export Compiled Binary). With a password set, that page asks you to sign in as admin with it, and Arduino IDE network uploads ask for it too. Without one, anyone on your network can install firmware. Forgot it? Erase the whole flash over USB; that also forgets the WiFi.</p>
+      <form class="row" id="upForm" style="flex-wrap:wrap"><span>Update password<small id="upSt">&nbsp;</small></span><span class="acts" style="flex:0 1 auto">
+        <input type="text" name="username" value="admin" autocomplete="username" hidden>
+        <input type="password" id="upOld" placeholder="Current password" autocomplete="current-password" aria-label="Current update password" hidden>
+        <input type="password" id="upNew" placeholder="New password" autocomplete="new-password" aria-label="New update password">
+        <button class="btn">Set</button></span></form>
+      <p class="note" id="upInfo" aria-live="polite"></p>
+      <div class="acts"><a class="btn go" href="/update" target="_blank">Install an update</a></div></div></div>
+    <div class="col"><div class="card"><div class="hd"><h2>Status</h2></div>
+      <div class="row"><span>Address</span><b id="dvAddr"></b></div><div class="row"><span>WiFi signal</span><b id="dvNet">&mdash;</b></div>
+      <div class="row"><span>Running for</span><b id="dvUp">&mdash;</b></div><div class="row"><span>Strikes since start-up</span><b id="dvN">&mdash;</b></div><div class="row"><span>Free memory</span><b id="dvMem">&mdash;</b></div></div>
+    <div class="card"><div class="hd"><h2>Start over</h2></div>
+      <div class="row"><span>Delete all data<small>Every log and recording on the card. Settings, WiFi and the learned pitch stay.</small></span><button class="btn no" id="wipe">Delete</button></div>
+      <p class="note" id="devInfo" aria-live="polite" style="margin-bottom:8px"></p>
+      <div class="row"><span>Forget the WiFi<small>The device restarts in setup mode.</small></span><button class="btn no" id="reset">Forget</button></div></div></div>
+  </div></section>
 
-      <div class="panel" id="micPanel">
-        <h2 data-help="tt:Microphone|Health of the INMP441 microphone. There is no gain to set: it is a calibrated digital mic. This panel shows whether audio is arriving and how loud the room is.">Microphone</h2>
-        <div class="gbar" data-help="tt:Sound level|Bar = current level. Grey mark = the background (ambient) level. Amber mark = where a chime triggers: background plus the threshold.">
-          <div class="gfill" id="mFill" style="width:0%"></div>
-          <div class="mk amb" id="mAmb" style="left:0"></div>
-          <div class="mk trg" id="mTrg" style="left:0"></div>
-        </div>
-        <div class="mscale"><span>30</span><span>60</span><span>90</span><span>120 dB</span></div>
-        <div class="gverdict dim" id="mVerdict">&mdash;</div>
-        <div class="gadvice" id="mAdvice">Waiting for the microphone&hellip;</div>
-        <div class="gnums">
-          <span>level <b id="mLvl">&mdash;</b></span>
-          <span>background <b id="mAmbV">&mdash;</b></span>
-          <span>triggers at <b id="mTrgV">&mdash;</b></span>
-        </div>
-        <div class="gnums sep">
-          <span>last strike <b id="gPeak">&mdash;</b></span>
-          <span>recent <b id="gPeaks">&mdash;</b></span>
-        </div>
-        <div class="gnums sep" data-help="tt:Audio stream|Frames per second actually received from the mic (should match the rate), the longest stretch between reads, and audio lost in the last second because the processor was busy for longer than the ~22 ms the I2S buffer holds. Occasional small losses are harmless; a strike lasts seconds.">
-          <span>frames/s <b id="mSps">&mdash;</b></span>
-          <span>longest gap <b id="mGap">&mdash;</b></span>
-          <span>lost <b id="mLost">&mdash;</b></span>
-        </div>
-        <div class="gnums sep" data-help="tt:Audio|Analysis and recordings use the frames averaged in pairs: the audio rate. Repeats = share of loud frames identical to the one before. The ESP8266 can only give the mic 32 clocks per frame (its datasheet asks for 64), so it likely sends each value twice: about 50&nbsp;% repeats. Near 0&nbsp;% means every frame is new. Either is fine; shown only while there is sound.">
-          <span>audio <b id="mAud">&mdash;</b></span>
-          <span>repeats <b id="mRep">&mdash;</b></span>
-        </div>
-        <div class="ctl" style="margin-bottom:0" data-help="tt:Channel|The ESP8266 receives two 16-bit half-words per frame; the INMP441 talks in one of them (L/R tied to GND). Auto picks the one carrying audio. Only change this if the level looks wrong.">
-          <label>Channel</label>
-          <select id="micCh"><option value="0">Auto</option><option value="1">Low half</option><option value="2">High half</option></select>
-          <span class="hk" id="mCh"></span>
-        </div>
-      </div>
-
-      <div class="panel" id="specPanel">
-        <h2 data-help="tt:Spectrum|What the microphone hears, by frequency (50 Hz to 5 kHz, log scale), in dB SPL. Top: the newest tenth of a second. Bottom: a scrolling spectrogram, low notes at the bottom, brighter = louder. A chime shows as bright horizontal lines that fade; dashed lines mark the learned chime pitch.">Spectrum</h2>
-        <div class="scope"><canvas id="spec" width="400" height="150" role="img" aria-label="Live spectrum: sound level by frequency"></canvas></div>
-        <div class="scope specgap"><canvas id="wf" width="400" height="150" role="img" aria-label="Spectrogram: frequency over time, brighter is louder"></canvas></div>
-        <div class="scopectl">
-          <button class="btn primary" id="specGo" data-help="tt:Listen|Starts the live spectrum (about 4 updates a second). It stops by itself after 10 minutes, and while this tab is hidden, to spare the device.">Listen</button>
-          <span class="hk" id="specPk">&mdash;</span>
-          <span class="win">50 Hz&ndash;5 kHz &middot; log</span>
-        </div>
-      </div>
-
-      <div class="panel" id="sdPanel">
-        <h2 data-help="tt:SD card|Long-term records, saved every 30 seconds as CSV files that open in Excel straight off the card: one chime file, one event file and one clock-tick file per month, one level file per day (in a folder per month), and system.csv (boots, WiFi drops, card events, the clock stopping and starting). Recordings are WAV files, one folder per day.">SD card</h2>
-        <div class="sdstate" id="sdState"><span class="dot"></span>
-          <span class="sdtxt"><span id="sdMsg">checking&hellip;</span> <span class="nx" id="sdNext"></span></span>
-          <button class="btn" id="sdRetry" hidden data-help="tt:Check now|Looks for a card right away. With no card the device checks by itself every 30 s at first, then every 5 minutes, so a card put in later is found without this button too.">Check now</button>
-        </div>
-        <div class="gnums">
-          <span>card <b id="sdCard">&mdash;</b></span>
-          <span>last write <b id="sdLast">&mdash;</b></span>
-          <span>waiting <b id="sdPend">&mdash;</b></span>
-        </div>
-        <div class="gnums sep">
-          <span>strikes saved <b id="sdCh">0</b></span>
-          <span>events <b id="sdEv">0</b></span>
-          <span>level rows <b id="sdLv">0</b></span>
-          <span>errors <b id="sdErr">0</b></span>
-        </div>
-        <div class="ctl" style="margin-top:14px" data-help="tt:Level log|Records the loudest and the average (Leq) sound level for every interval, one file per day. Every second is about 2.6 MB a day, under 1 GB a year.">
-          <label>Level log</label>
-          <select id="lvlSec">
-            <option value="0">Off</option>
-            <option value="1">Every second</option>
-            <option value="5">Every 5 s</option>
-            <option value="10">Every 10 s</option>
-            <option value="60">Every minute</option>
-          </select>
-          <span class="saved" id="lvlSaved">saved &#10003;</span>
-        </div>
-        <div class="actions">
-          <button class="btn primary" onclick="dlXlsx('chimes')">Chime log (Excel)</button>
-          <a class="btn" href="/api/log" download="chimes.csv">CSV</a>
-          <button class="btn" onclick="dlXlsx('events')">Events (Excel)</button>
-          <button class="btn" onclick="dlXlsx('ticks')" data-help="tt:Clock rate|One row a minute while the clock is ticking: beats heard and missed, the rate (s/day over the last 10 minutes), the beat, tick&minus;tock difference, steadiness, tick level and seconds gained since the ticks were found.">Clock rate (Excel)</button>
-          <a class="btn" id="todayLvl" href="#">Today&rsquo;s levels</a>
-          <button class="btn" id="sdBrowse">Browse files</button>
-          <button class="btn" id="sdBench" data-help="tt:Speed test|Writes and reads back 256 KB on the card and reports the speed and the slowest single write. Recording needs about 20 KB/s, and the device can ride out a write that stalls for up to ~0.3 s.">Speed test</button>
-        </div>
-        <div class="hk" id="sdInfo" style="margin-top:10px" aria-live="polite"></div>
-        <div id="sdFiles" class="files" style="display:none"></div>
-      </div>
-
-      <div class="panel">
-        <h2>Device</h2>
-        <div class="ctl" style="margin:0 0 14px;flex-wrap:wrap" data-help="tt:Time zone|Sets local time for log timestamps and file names, including daylight saving. Check that the device time shown matches the real time.">
-          <label>Time zone</label>
-          <select id="tzSel">
-            <option value="PST8PDT,M3.2.0,M11.1.0">US Pacific</option>
-            <option value="MST7MDT,M3.2.0,M11.1.0">US Mountain</option>
-            <option value="MST7">US Arizona</option>
-            <option value="CST6CDT,M3.2.0,M11.1.0">US Central</option>
-            <option value="EST5EDT,M3.2.0,M11.1.0">US Eastern</option>
-            <option value="AKST9AKDT,M3.2.0,M11.1.0">Alaska</option>
-            <option value="HST10">Hawaii</option>
-            <option value="GMT0BST,M3.5.0/1,M10.5.0">UK / Ireland</option>
-            <option value="CET-1CEST,M3.5.0,M10.5.0/3">Central Europe</option>
-            <option value="EET-2EEST,M3.5.0/3,M10.5.0/4">Eastern Europe</option>
-            <option value="AEST-10AEDT,M10.1.0,M4.1.0/3">Australia Eastern</option>
-            <option value="NZST-12NZDT,M9.5.0,M4.1.0/3">New Zealand</option>
-            <option value="UTC0">UTC</option>
-          </select>
-          <span class="hk" id="tzNow"></span>
-          <span class="saved" id="tzSaved">saved &#10003;</span>
-        </div>
-        <form class="ctl pw" id="upForm" style="margin:0 0 6px;flex-wrap:wrap" data-help="tt:Update password|Protects firmware updates over the network: Update firmware then asks you to sign in as admin with this password, and Arduino IDE network uploads ask for it too. Without one, anyone on your network can install firmware. Forgot it? Erase the flash over USB (Arduino IDE: Tools &gt; Erase Flash: All Flash Contents); that also forgets the WiFi.">
-          <label>Update password</label>
-          <input type="text" name="username" value="admin" autocomplete="username" hidden>
-          <input type="password" id="upOld" placeholder="current password" autocomplete="current-password" aria-label="Current update password" hidden>
-          <input type="password" id="upNew" placeholder="new password" autocomplete="new-password" aria-label="New update password">
-          <button class="btn sm" id="upSave">Save</button>
-          <span class="hk" id="upSt"></span>
-        </form>
-        <div class="hk" id="upInfo" style="margin:0 0 14px" aria-live="polite"></div>
-        <div class="actions">
-          <a class="btn" href="/update" target="_blank" data-help="tt:Firmware update|Upload a compiled .bin straight from the browser. This bypasses the Arduino IDE, espota and mDNS entirely &mdash; use Sketch &gt; Export Compiled Binary, then drop the file here.">Update firmware</a>
-          <button class="btn danger" id="wipe" data-help="tt:Delete all data|Permanently deletes every chime log, event, sound-level file, clock-tick log, the system log and all recordings on the SD card, and resets the strike count and the events list. Settings, WiFi and the learned chime are kept. Use it to start fresh, e.g. after setting up.">Delete all data</button>
-          <button class="btn danger" id="reset">Reset WiFi</button>
-          <span class="hk" id="fw"></span>
-        </div>
-        <div class="hk" id="devInfo" style="margin-top:10px" aria-live="polite"></div>
-      </div>
-
-    </div>
-  </div>
-</div>
+  <div class="dock" id="dock" hidden><button class="ib" id="dPlay" aria-label="Pause"><svg class="i"><use href="#pause"/></svg></button>
+    <div><div class="dt"><b id="dT"></b><span id="dTm"></span></div><input type="range" id="dSeek" min="0" max="1" step="0.001" value="0" aria-label="Position in the recording"><p id="dSt" aria-live="polite"></p></div>
+    <button class="btn" id="dLearn">Learn this pitch</button><button class="ib" id="dClose" aria-label="Close the player" title="Close"><svg class="i"><use href="#x"/></svg></button></div>
+  </main></div></div>
+<audio id="player" preload="none"></audio>
+<div class="toast" id="toast" role="status"></div>
+<dialog id="dlg" aria-labelledby="dlgH"><h2 id="dlgH"></h2><p id="dlgP"></p><div class="acts"><button class="btn" id="dlgN">Keep</button><button class="btn no" id="dlgY"></button></div></dialog>
 
 <script>
-// Canvas colours come from the theme's CSS variables so the scope always
-// matches the palette (no hard-coded colours here).
-const CV=(n)=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const $=id=>document.getElementById(id);
+const $=id=>document.getElementById(id), all=s=>[...document.querySelectorAll(s)];
+const ic=n=>'<svg class="i" aria-hidden="true"><use href="#'+n+'"/></svg>';
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+// Write HTML only when it changed, so focus, hover and screen readers aren't
+// disturbed several times a second.
+function put(id,h){const e=$(id);if(e._h!==h){e._h=h;e.innerHTML=h;}}
+function txt(id,t){const e=$(id);if(e.textContent!==t)e.textContent=t;}
+const pad2=n=>String(n).padStart(2,'0'), plural=(n,w)=>n+' '+w+(n===1?'':'s');
+let view='overview';
+const inView=(...v)=>v.includes(view);
+
+// Canvas colours come from the CSS variables, so the plots always match.
+let C={};
+function lookChanged(){
+  const s=getComputedStyle(document.documentElement);
+  for(const n of ['steel','bad','line','dim','sunk','ink','bg'])C[n]=s.getPropertyValue('--'+n).trim();
+  HEAT=null;wfClear=true;
+  if(typeof drawBeats==='function'&&tk){drawBeats();if(!specOn)specIdle();}
+}
+let HEAT=null, wfClear=true, specOn=false, tk=null;
+
+// ---- small helpers ----
 // Sound pressure (Pa) <-> dB SPL (re 20 uPa).
 const dB=p=>p>2e-5?20*Math.log10(p/2e-5):0, paOf=d=>2e-5*Math.pow(10,d/20);
-const fmtDb=p=>dB(p).toFixed(1)+' dB';
 // Nearest musical note of a frequency, e.g. 523 Hz -> "C5".
 const NOTES=['C','C\u266F','D','D\u266F','E','F','F\u266F','G','G\u266F','A','A\u266F','B'];
 function noteOf(f){
@@ -722,15 +602,52 @@ function noteOf(f){
   const m=Math.round(69+12*Math.log2(f/440));
   return NOTES[m%12]+(Math.floor(m/12)-1);
 }
-let audioRate=10000;               // from /api/mic
+const hzNote=f=>Math.round(f)+' Hz ('+noteOf(f)+')';
 function fmtBytes(b){
   if(b<1024)return b+' B';
   if(b<1048576)return (b/1024).toFixed(1)+' KB';
   return (b/1048576).toFixed(1)+' MB';
 }
+const sgn=(v,d)=>(v<0?'\u2212':'+')+Math.abs(v).toFixed(d);
+function fmtDur(s){
+  if(s<90)return Math.round(s)+' s';
+  if(s<5400)return Math.round(s/60)+' min';
+  if(s<172800){const h=Math.floor(s/3600),m=Math.round(s%3600/60);return h+' h'+(m&&h<10?' '+m+' min':'');}
+  const d=Math.floor(s/86400),h=Math.floor(s%86400/3600);return d+' days'+(h?' '+h+' h':'');
+}
+const hm=d=>pad2(d.getHours())+':'+pad2(d.getMinutes()), hms=d=>hm(d)+':'+pad2(d.getSeconds());
+const dayStr=d=>d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
+function when(epoch){const d=new Date(epoch*1000);return d.toDateString()===devNow().toDateString()?hm(d):dayStr(d)+', '+hm(d);}
+function toast(t,i,hold){
+  const e=$('toast');e.innerHTML=ic(i||'ok');e.append(t);e.classList.add('on');
+  clearTimeout(toast.h);if(!hold)toast.h=setTimeout(()=>e.classList.remove('on'),i==='alert'?5000:2600);
+}
+function ask(h,p,y,f){
+  $('dlgH').textContent=h;$('dlgP').textContent=p;$('dlgY').textContent=y;
+  $('dlgY').onclick=()=>{$('dlg').close();f();};$('dlg').showModal();
+}
+$('dlgN').onclick=()=>$('dlg').close();
+// fetch with a time limit: a device that has gone away otherwise leaves the
+// request hanging for minutes and the page showing stale "all fine" values.
+function fetchT(u,ms){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||4000);
+  return fetch(u,{signal:c.signal}).finally(()=>clearTimeout(t));
+}
+const getJ=(u,ms)=>fetchT(u,ms).then(r=>r.json());
+function postCfg(body,quiet){
+  return fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body})
+    .then(r=>r.json()).then(j=>{if(!j.ok)throw 0;if(!quiet)toast('Saved');return j;})
+    .catch(e=>{toast('Could not save that','alert');throw e;});
+}
+const quiet=()=>{};            // a failed save has already been reported
+// Select a value, adding it as an option if it was set some other way.
+function setSel(id,v,unit){
+  const s=$(id);v=String(v);
+  if(![...s.options].some(o=>o.value===v)){const o=document.createElement('option');o.value=v;o.textContent=v+(unit||'');s.appendChild(o);}
+  s.value=v;
+}
 
 // ---- scope trace: circular buffer of recent excess levels (Pa) ----
-const cv=$('scope'), cx=cv.getContext('2d');
 // Bins never received are NaN and drawn as a blank gap.
 const N=12000, BIN_MS=25, buf=new Float32Array(N).fill(NaN);  // ring holds up to 5 min
 const coarse=new Uint8Array(N);   // 1 = patched from the device's 1-second history
@@ -754,163 +671,123 @@ function fetchHistory(){
     histData=a;
   }).catch(()=>{});
 }
-setInterval(()=>{if(histMode)fetchHistory();},10000);
+setInterval(()=>{if(histMode&&scopeOn()&&!document.hidden)fetchHistory();},10000);
 let newestSeq=-1, newestT=0;   // absolute index + arrival time of newest bin
 let threshold=0.1;             // the detector's live value (Pa), from /api/state
-let thrPreview=null;           // slider position not yet applied
+let thrPreview=null;           // slider position not yet saved
 let yMode='auto';              // 'auto' or fixed top-of-scale
-let scaleType='log';           // 'lin' | 'log' — log shows quiet and loud at once
-let yMax=0.2;
+let scaleType='log';           // 'lin' | 'log': log shows quiet and loud at once
+let yMax=0.2, held=false;
 const LOG_DECADES=3;           // log view spans yMax down to yMax/1000 (60 dB)
+const scopeOn=()=>inView('overview','chimes');
 
-// Render at native device resolution — upscaled canvases look blurry.
-function fitCanvas(){
-  const dpr=window.devicePixelRatio||1;
-  const cssW=cv.clientWidth||728, cssH=200;
-  cv.width=Math.round(cssW*dpr); cv.height=Math.round(cssH*dpr);
-  cx.setTransform(dpr,0,0,dpr,0,0);
+// Size a canvas to its box at native device resolution; context in CSS pixels.
+function fit(c){
+  const r=window.devicePixelRatio||1,w=c.clientWidth,h=+c.dataset.h;
+  const W=Math.round(w*r),H=Math.round(h*r);
+  if(c.width!==W||c.height!==H){c.width=W;c.height=H;c.style.height=h+'px';c._new=true;}
+  const x=c._x||(c._x=c.getContext('2d'));
+  x.setTransform(r,0,0,r,0,0);x.font='13px "Fira Sans",system-ui,sans-serif';
+  return [x,w,h];
 }
-window.addEventListener('resize',fitCanvas);
-
-function yOf(v,h){
-  if(scaleType==='log'){
-    const vmin=yMax/Math.pow(10,LOG_DECADES);
-    return h-(Math.log10(Math.max(v,vmin)/vmin)/LOG_DECADES)*h;
-  }
-  return h-Math.min(v/yMax,1)*h;
+// Text with a halo in the plot's background colour, readable over a trace.
+function label(x,t,X,Y){
+  x.lineWidth=4;x.lineJoin='round';x.strokeStyle=C.sunk;x.strokeText(t,X,Y);x.fillText(t,X,Y);
 }
-function scaleLabel(){
-  return scaleType==='log' ? dB(yMax).toFixed(0)+' dB · log' : yMax.toFixed(3)+' Pa';
-}
-
-function drawScope(){
-  const w=cv.clientWidth||728, h=200;
-  // --- scale ---
+function drawScope(c){
+  const [x,w,h]=fit(c); if(!w) return;
+  const log=scaleType==='log', base=h-4;
   let target;
   if(yMode==='auto'){
     let m=0;
     if(histMode&&histData&&histData.length){
       const span=Math.min(histMode,histData.length), st=histData.length-span;
       for(let i=0;i<span;i++) if(histData[st+i]>m)m=histData[st+i];
-    }else{
-      const lo=Math.max(0,newestSeq-winBins+1);
-      for(let b=lo;b<=newestSeq;b++){const v=buf[b%N]; if(v>m)m=v;}
-    }
+    }else for(let b=Math.max(0,newestSeq-winBins+1);b<=newestSeq;b++){const v=buf[b%N]; if(v>m)m=v;}
     // Keep the threshold line(s) in view, so it is clear when nothing crosses.
-    target=Math.max(0.005,threshold*1.25,(thrPreview||0)*1.25,Math.min(30,m*1.25));
+    target=Math.max(0.005,Math.max(threshold,thrPreview||0)*(log?2.5:1.25),Math.min(30,m*1.25));
   }else target=+yMode;
   yMax+=(target-yMax)*0.08;
+  const lo=yMax/Math.pow(10,LOG_DECADES);
+  const Y=v=>log?base-Math.log10(Math.max(v,lo)/lo)/LOG_DECADES*base:base-Math.min(v/yMax,1)*base;
 
-  cx.clearRect(0,0,w,h);
-  // vertical grid
-  cx.strokeStyle=CV('--grid');cx.lineWidth=1;
-  for(let x=0;x<=w;x+=w/8){cx.beginPath();cx.moveTo(x,0);cx.lineTo(x,h);cx.stroke();}
-  // horizontal grid: quarters in linear, 20 dB steps in log
-  if(scaleType==='log'){
-    cx.fillStyle=CV('--axis');cx.font='10px monospace';
-    for(let d=1;d<LOG_DECADES;d++){
-      const gy=h-(d/LOG_DECADES)*h;
-      cx.beginPath();cx.moveTo(0,gy);cx.lineTo(w,gy);cx.stroke();
-      cx.fillText(dB(yMax/Math.pow(10,LOG_DECADES-d)).toFixed(0)+' dB',4,gy-3);
+  x.clearRect(0,0,w,h);
+  x.strokeStyle=C.line;x.lineWidth=1;
+  const ty=Y(threshold), marks=[];
+  if(log){for(let d=Math.ceil(dB(lo)/20)*20;d<dB(yMax);d+=20)marks.push([Y(paOf(d)),d+' dB']);}
+  else for(let k=1;k<4;k++)marks.push([Y(yMax*k/4),(yMax*k/4).toFixed(yMax<1?3:1)+' Pa']);
+  for(const [y] of marks){x.beginPath();x.moveTo(0,y);x.lineTo(w,y);x.stroke();}
+
+  // line and soft fill of one run of points
+  const line=new Path2D(), faint=new Path2D(), fill=new Path2D();
+  const run=(p,pts)=>{                       // pts: [x,y,x,y...]
+    if(pts.length<4)return;
+    p.moveTo(pts[0],pts[1]);fill.moveTo(pts[0],h);fill.lineTo(pts[0],pts[1]);
+    for(let i=2;i<pts.length;i+=2){p.lineTo(pts[i],pts[i+1]);fill.lineTo(pts[i],pts[i+1]);}
+    fill.lineTo(pts[pts.length-2],h);
+  };
+  if(histMode){                              // the device's 1-second peaks
+    if(histData&&histData.length){
+      const span=Math.min(histMode,histData.length), st=histData.length-span, pts=[];
+      for(let i=0;i<span;i++)pts.push(i/(span-1||1)*w,Y(histData[st+i]));
+      run(line,pts);
     }
-  }else{
-    for(let y=0;y<=h;y+=h/4){cx.beginPath();cx.moveTo(0,y);cx.lineTo(w,y);cx.stroke();}
+  }else if(newestSeq>=0){
+    // Bins arrive in bursts each poll; sliding by wall-clock time between
+    // arrivals turns the burst-jumps into continuous motion.
+    const pos=newestSeq+Math.min((performance.now()-newestT)/BIN_MS,48), px=w/winBins;
+    let pts=[], kind=0;
+    for(let b=Math.max(0,newestSeq-winBins+1);b<=newestSeq;b++){
+      const X=w-(pos-b)*px, v=buf[b%N]; if(X<-2)continue;
+      if(v!==v||coarse[b%N]!==kind){run(kind?faint:line,pts);pts=[];kind=coarse[b%N];if(v!==v)continue;}
+      pts.push(X,Y(v));
+    }
+    run(kind?faint:line,pts);
   }
-  // threshold line (when on-scale)
-  const ty=yOf(threshold,h);
-  if(ty>=0&&ty<=h){
-    cx.strokeStyle=CV('--thresh');cx.setLineDash([6,5]);
-    cx.beginPath();cx.moveTo(0,ty);cx.lineTo(w,ty);cx.stroke();cx.setLineDash([]);
-  }
-  // unapplied slider position, fainter, so tuning can be previewed
+  x.fillStyle=C.steel;x.globalAlpha=.16;x.fill(fill);
+  x.strokeStyle=C.steel;x.lineWidth=1.5;x.lineJoin='round';
+  x.globalAlpha=.45;x.stroke(faint);x.globalAlpha=1;x.stroke(line);
+
+  x.fillStyle=C.dim;
+  for(const [y,t] of marks) if(Math.abs(y-ty)>14&&y>14)label(x,t,8,y-4);
+  if(histMode&&!histData)label(x,'Loading the last hour\u2026',8,h/2);
+  const thrLine=(p,t,dash)=>{
+    const y=Y(p); if(y<0||y>base)return;
+    x.strokeStyle=C.bad;x.lineWidth=1;x.setLineDash(dash);x.beginPath();x.moveTo(0,y);x.lineTo(w,y);x.stroke();x.setLineDash([]);
+    const tw=x.measureText(t).width, by=y<24?y+17:y-6;
+    x.fillStyle=C.sunk;x.fillRect(w-tw-14,by-14,tw+12,18);x.fillStyle=C.bad;x.fillText(t,w-tw-8,by);
+  };
+  // The solid claim is the threshold the DEVICE is using; a dragged slider is
+  // only a preview until it is saved.
   if(thrPreview!==null&&Math.abs(thrPreview-threshold)>1e-5){
-    const py=yOf(thrPreview,h);
-    if(py>=0&&py<=h){
-      cx.save();cx.globalAlpha=0.45;cx.strokeStyle=CV('--thresh');cx.setLineDash([2,4]);
-      cx.beginPath();cx.moveTo(0,py);cx.lineTo(w,py);cx.stroke();cx.restore();
-    }
-  }
-  // --- history mode: draw device-supplied 1-second peaks ---
-  if(histMode){
-    if(histData && histData.length){
-      const span=Math.min(histMode,histData.length);
-      const start=histData.length-span;
-      cx.strokeStyle=CV('--trace');cx.lineWidth=1.5;
-      cx.lineJoin='round';cx.lineCap='round';
-      cx.shadowColor=CV('--traceglow');cx.shadowBlur=8;
-      cx.beginPath();
-      for(let i=0;i<span;i++){
-        const x=(i/(span-1||1))*w, y=yOf(histData[start+i],h);
-        i?cx.lineTo(x,y):cx.moveTo(x,y);
-      }
-      cx.stroke();cx.shadowBlur=0;
-    }else{
-      cx.fillStyle=CV('--axis');cx.font='12px monospace';
-      cx.fillText('loading history…',12,h/2);
-    }
-    cx.fillStyle=CV('--axis');cx.font='12px monospace';
-    cx.fillText(scaleLabel()+'  ·  1 s bins',8,14);
-    requestAnimationFrame(drawScope);
-    return;
-  }
-
-  // --- trace: time-interpolated scroll ---
-  // Bins arrive in bursts each poll; sliding by wall-clock time between
-  // arrivals turns the burst-jumps into continuous 60fps motion.
-  if(newestSeq>=0){
-    const pos=newestSeq+Math.min((performance.now()-newestT)/BIN_MS,40);
-    const pxPerBin=w/winBins;
-    cx.strokeStyle=CV('--trace');cx.lineWidth=1.5;
-    cx.lineJoin='round';cx.lineCap='round';
-    cx.shadowColor=CV('--traceglow');cx.shadowBlur=8;
-    const first=Math.max(0,newestSeq-winBins+1);
-    // pass 0: 25ms bins; pass 1: stretches patched from 1-second history, fainter
-    for(let pass=0;pass<2;pass++){
-      cx.globalAlpha=pass?0.45:1;
-      cx.beginPath();let started=false;
-      for(let b=first;b<=newestSeq;b++){
-        const x=w-(pos-b)*pxPerBin;
-        if(x<-2)continue;
-        const v=buf[b%N];
-        if(v!==v||coarse[b%N]!==pass){started=false;continue;}   // NaN: gap, lift the pen
-        const y=yOf(v,h);
-        started?cx.lineTo(x,y):(cx.moveTo(x,y),started=true);
-      }
-      cx.stroke();
-    }
-    cx.globalAlpha=1;cx.shadowBlur=0;
-  }
-  cx.fillStyle=CV('--axis');cx.font='12px monospace';
-  cx.fillText(scaleLabel(),8,14);
-  requestAnimationFrame(drawScope);
+    x.globalAlpha=.5;thrLine(threshold,'',[7,5]);x.globalAlpha=1;
+    thrLine(thrPreview,dB(thrPreview).toFixed(0)+' dB, not saved yet',[2,4]);
+  }else thrLine(threshold,'Chime above '+dB(threshold).toFixed(0)+' dB',[7,5]);
 }
-fitCanvas();
+const slowMotion=matchMedia('(prefers-reduced-motion:reduce)');
+let lastFrame=0;
+function frame(t){
+  requestAnimationFrame(frame);
+  if(held||!scopeOn()||(slowMotion.matches&&t-lastFrame<500))return;
+  lastFrame=t;
+  for(const c of SCOPES) if(c.offsetParent)drawScope(c);
+}
+const SCOPES=all('.scope');
 $('yscale').onchange=function(){yMode=this.value;};
+$('ymode').onchange=function(){scaleType=this.value;};
 $('xwin').onchange=function(){
   const v=+this.value;
-  const note=$('winNote');
-  if(v<0){                       // history mode: value is -seconds
-    histMode=-v; histData=null; fetchHistory();
-    note.textContent=(-v/60)+' min · 1 s bins · from device';
-  }else{
-    histMode=0; winBins=v;
-    const secs=winBins*BIN_MS/1000;
-    note.textContent=(secs>=60?(secs/60)+' min':secs+' s')+' · 25 ms bins';
-  }
+  if(v<0){histMode=-v;histData=null;fetchHistory();}     // history mode: value is -seconds
+  else{histMode=0;winBins=v;}
+  txt('winNote',v<0?'Loudest of each second, kept by the device':'25 ms steps');
 };
-$('ymode').onchange=function(){scaleType=this.value;};
-requestAnimationFrame(drawScope);
+$('hold').onclick=function(){
+  held=!held;this.setAttribute('aria-pressed',held);this.innerHTML=ic(held?'play':'pause');
+  this.title=held?'Resume':'Pause';this.setAttribute('aria-label',held?'Resume the live plot':'Pause the live plot');
+};
 
-// ---- polling, decoupled from the render loop ----
-function fmtAge(epoch,nowEpoch,valid){
-  if(!epoch) return '—';
-  if(!valid) return '?';
-  let a=nowEpoch-epoch; if(a<0)a=0;
-  if(a<90) return a+'s';
-  if(a<5400) return Math.floor(a/60)+'m';
-  if(a<129600) return Math.floor(a/3600)+'h';
-  return Math.floor(a/86400)+'d';
-}
+// ---- live state ----
+let st=null;                       // the last /api/state
 let lastChimeCount=-1, recentPeaks=[], lastEvents=-1, lastEvStrikes=-1;
 // Store bins [scopeFrom, scopeFrom+scope.length); returns how many newer bins
 // the device still holds for us. Bins that aged out of the device's ring
@@ -967,448 +844,477 @@ async function backfill(){
   backfilling=false;
   if(gapLo>=0) setTimeout(backfill,ok?0:2000);   // gaps noted meanwhile, or retry
 }
+// Device time: whole seconds from each poll; the largest offset seen is the
+// closest to the true one, so the second hand steps evenly.
+let devOff=null;
+const devNow=()=>new Date(Date.now()+(devOff||0));
 let pollBusy=false, pollTimer=0, pollFails=0;
-// fetch with a time limit: a device that has gone away otherwise leaves the
-// request hanging for minutes and the page showing stale "all fine" values.
-function fetchT(u,ms){
-  const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||4000);
-  return fetch(u,{signal:c.signal}).finally(()=>clearTimeout(t));
-}
 async function poll(){
   if(pollBusy) return;
   pollBusy=true; clearTimeout(pollTimer);
   let behind=0;
   try{
-    const s=await (await fetchT('/api/state?since='+(newestSeq+1))).json();
-    pollFails=0;
+    const s=await getJ('/api/state?since='+(newestSeq+1));
+    const back=pollFails>=3;pollFails=0;st=s;
+    if(back)paintTicks();
     behind=ingestScope(s);
     threshold=s.threshold;
-    $('chimes').textContent=s.chimes;
-    // Track true chime peaks so detection can be judged on real loudness.
+    if(s.timeValid){
+      const o=s.epoch*1000-Date.now();
+      if(devOff===null||o>devOff||devOff-o>2500)devOff=o;
+    }
+    // Track true strike peaks so detection can be judged on real loudness.
     if(s.chimes!==lastChimeCount){
       const more=s.chimes>lastChimeCount;   // fewer: an event was deleted
       lastChimeCount=s.chimes;
       if(more&&s.lastPeak>0){
-        recentPeaks.push(s.lastPeak); if(recentPeaks.length>6)recentPeaks.shift();
-        $('gPeak').textContent=fmtDb(s.lastPeak);
-        $('gPeaks').textContent=recentPeaks.map(v=>dB(v).toFixed(0)).join('  ');
+        recentPeaks.push(dB(s.lastPeak)); if(recentPeaks.length>6)recentPeaks.shift();
+        txt('mPk',recentPeaks.map(v=>v.toFixed(0)).join(', ')+' dB');
       }
     }
-    $('lvl').textContent=s.level>0?dB(s.level).toFixed(0)+' dB':'—';
-    $('lvlS').textContent=s.ambient>0?'background '+dB(s.ambient).toFixed(0)+' dB':'\u00a0';
-    $('pitch').textContent=s.lastHz>0?Math.round(s.lastHz)+' Hz':'—';
-    $('pitchS').textContent=s.lastHz>0?noteOf(s.lastHz)+' · last strike':'\u00a0';
-    $('last').textContent=fmtAge(s.lastChime,s.epoch,!!s.timeValid);
-    $('lastS').textContent=s.lastPeak>0?'peak '+dB(s.lastPeak).toFixed(0)+' dB':'\u00a0';
-    if(s.timeValid){
-      $('clock').textContent=new Date(s.epoch*1000).toLocaleTimeString();
-    }else{
-      $('clock').textContent='NTP syncing…';
-    }
-    const rec=$('rec'), logging=s.sd&&s.timeValid;
-    rec.className='rec '+(s.rec?'live':logging?'on':'off');
-    rec.textContent=s.rec?'Recording chime':logging?'Logging':(s.sd?'Waiting for time':'Not logging');
+    if(s.level>0)put('lvNow',dB(s.level).toFixed(0)+' dB now<span class="wide">, room '+dB(s.ambient).toFixed(0)+' dB</span>');
     if(s.events!==lastEvents||s.evStrikes!==lastEvStrikes){
-      lastEvents=s.events;lastEvStrikes=s.evStrikes;pollEvents();
+      lastEvents=s.events;lastEvStrikes=s.evStrikes;run('ev');
     }
-    $('fw').textContent='firmware '+s.fw+(s.heap?' · '+Math.round(s.heap/1024)+' KB free':'');
-    $('ver').textContent=String(s.fw||'').split('.').slice(0,2).join('.');   // "3.3"
-  }catch(e){
-    if(++pollFails>=3){                      // ~1 s of failures: say so
-      const rec=$('rec');rec.className='rec off';rec.textContent='No connection';
-      $('clock').textContent='device offline';
-    }
-  }
+    txt('fw','version '+s.fw);
+    txt('dvNet',s.rssi?'\u2212'+Math.abs(s.rssi)+' dBm, '+netWord(s.rssi):'\u2014');
+    txt('dvUp',s.up!=null?fmtDur(s.up):'\u2014');
+    txt('dvN',String(s.chimes));
+    txt('dvMem',s.heap?(s.heap/1024).toFixed(1)+' KB':'\u2014');
+    paintHealth();
+  }catch(e){if(++pollFails===3){paintTicks();paintHealth();}}   // say so, don't leave old figures up
+  paintChip();
   pollBusy=false;
-  pollTimer=setTimeout(poll,behind>0?0:200);   // after a stall, catch up immediately
+  // The device holds 6.4 s of plot, so views without one can ask less often.
+  pollTimer=setTimeout(poll,behind>0?0:scopeOn()?200:1000);
+}
+const netWord=r=>r>-60?'good':r>-72?'fair':'weak';
+function paintChip(){
+  const s=st||{}, off=pollFails>=3, saving=s.sd&&s.timeValid, n=s.evStrikes||0;
+  let bad=true,h;
+  if(!st&&!off)return;
+  if(off)h=ic('alert')+'No connection';
+  else if(wiping)h='<i class="dot"></i>Deleting data';
+  else if(s.rec)h='<i class="dot"></i>Recording'+(n?', '+plural(n,'strike'):'');
+  else if(saving){bad=false;h=ic('ok')+'Saving';}
+  else h=ic('alert')+(s.sd?'Waiting for the time':'Not saving');
+  $('chip').className='chip'+(bad?' bad':'');put('chip',h);
+}
+
+// ---- background jobs: each view asks the device only for what it shows ----
+const JOBS={};
+function job(k,f,ms){JOBS[k]={f,ms,busy:false,t:0,again:false};}
+function run(k){
+  const j=JOBS[k]; if(!j||j.busy) return;
+  j.busy=true;j.again=false;clearTimeout(j.t);
+  Promise.resolve().then(j.f).catch(()=>{}).then(()=>{j.busy=false;j.t=setTimeout(()=>run(k),j.again?0:j.ms());});
 }
 // A hidden tab's next poll may be throttled up to a minute away; fetch as
 // soon as the page is looked at again.
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();Object.keys(JOBS).forEach(run);}});
 
-// ---- load config, wire tuning controls ----
-const thr=$('thr'),thrV=$('thrV'),thrPa=$('thrPa');
-const ref=$('ref'),refV=$('refV');
-// The slider works in dB (sound levels are logarithmic); the device stores
-// pascals. The solid plot line is the threshold the DEVICE is using (from
-// /api/state); dragging the slider only previews until Apply.
-function showThr(p){thrV.textContent=fmtDb(p);thrPa.textContent=p.toFixed(3)+' Pa above background';}
-thr.oninput=()=>{const p=paOf(+thr.value);showThr(p);thrPreview=p;};
-ref.oninput=()=>{refV.textContent=ref.value+' ms';};
-const rise=$('rise'),riseV=$('riseV');
-rise.oninput=()=>{riseV.textContent=+rise.value?rise.value+' dB':'off';};
-function postCfg(body){
-  return fetch('/api/config',{method:'POST',
-    headers:{'Content-Type':'application/x-www-form-urlencoded'},body}).then(r=>r.json());
-}
-function flashSaved(id){const s=$(id);s.classList.add('show');setTimeout(()=>s.classList.remove('show'),1200);}
-// Select a value, adding it as an option if it was set some other way.
-function setSel(sel,v){
-  v=String(v);
-  if(![...sel.options].some(o=>o.value===v)){const o=document.createElement('option');o.value=v;o.textContent=v;sel.appendChild(o);}
-  sel.value=v;
-}
-// ---- time zone (POSIX TZ rule, so daylight saving is automatic) ----
-const tzSel=$('tzSel');
-function showTz(c){
-  if(!c.tz)return;
-  if(![...tzSel.options].some(o=>o.value===c.tz)){   // a rule set by hand: list it
-    const o=document.createElement('option');o.value=c.tz;o.textContent=c.tz;tzSel.appendChild(o);
-  }
-  tzSel.value=c.tz;
-  $('tzNow').textContent=c.localTime?'device time '+c.localTime:'device time: waiting for NTP';
-}
-tzSel.onchange=function(){
-  postCfg('tz='+encodeURIComponent(this.value)).then(j=>{
-    if(!j.ok)return;
-    flashSaved('tzSaved');
-    return fetch('/api/config').then(r=>r.json()).then(showTz);
-  });
-};
+// ---- settings: load ----
+const thr=$('thr'), ref=$('ref'), rise=$('rise');
+let savedDet=null;                 // slider values as last loaded or saved
 fetch('/api/config').then(r=>r.json()).then(c=>{
   threshold=+c.threshold;
-  thr.value=dB(threshold).toFixed(1); showThr(threshold);
-  ref.value=c.refractoryMs;refV.textContent=c.refractoryMs+' ms';
-  rise.value=Math.round(c.riseDb);rise.oninput();
-  setSel($('recEn'),c.recEnabled);setSel($('evGap'),c.eventGapSec);setSel($('recMax'),c.recMaxSec);
+  thr.value=dB(threshold).toFixed(1);ref.value=c.refractoryMs;rise.value=Math.round(c.riseDb);
+  savedDet=[thr.value,ref.value,rise.value];detChanged();
+  $('recEn').checked=!!+c.recEnabled;setSel('evGap',c.eventGapSec,' s');setSel('recMax',c.recMaxSec,' s');
   $('micCh').value=String(c.micChannel||0);
-  $('lvlSec').value=String(c.levelSec);
-  showTz(c);
+  setSel('lvlSec',c.levelSec,' s');
+  setSel('tzSel',c.tz);
   showUp(c.updPass);
-  setSel($('tkOn'),c.tickOn?1:0);setSel($('tkBeatSel'),+c.tickBeat);setSel($('tkDbSel'),+c.tickDb);
-});
+  $('tkOn').checked=!!c.tickOn;setSel('tkBeatSel',+c.tickBeat,' s');setSel('tkDbSel',+c.tickDb,' dB');
+}).catch(()=>toast('Could not load the settings. Reload the page.','alert'));
+
+// ---- what counts as a chime ----
+// The slider works in dB (sound levels are logarithmic); the device stores Pa.
+function thrVerdict(){
+  const v=+thr.value;
+  const q=recentPeaks.length>2?recentPeaks:evList().filter(e=>e.db>0).slice(0,10).map(e=>e.db);
+  let k='',t;
+  if(!q.length){k=v<62?'warn':'';t=k?'Low. Voices or a door could set it off.':'No recent chimes to compare with yet.';}
+  else{
+    const lo=Math.min(...q),d=lo-v,w=recentPeaks.length>2?'strike':'chime';
+    if(d<1){k='bad';t='Too high. Your quietest recent '+w+' reached '+lo.toFixed(0)+' dB.';}
+    else if(d<3){k='warn';t='Close: only '+d.toFixed(0)+' dB below your quietest recent '+w+'.';}
+    else if(v<62){k='warn';t='Low. Voices or a door could set it off.';}
+    else t='Good. '+d.toFixed(0)+' dB below your quietest recent '+w+'.';
+  }
+  $('thrSay').className='st '+k;put('thrSay',ic(k?'alert':'ok')+'<span>'+t+'</span>');
+}
+function detChanged(){
+  const p=paOf(+thr.value);
+  txt('thrV',(+thr.value).toFixed(1)+' dB');txt('thrPa',p.toFixed(3)+' Pa above the background');
+  txt('refV',(ref.value/1000).toFixed(1)+' s');txt('riseV',+rise.value?rise.value+' dB':'off');
+  const dirty=savedDet&&[thr.value,ref.value,rise.value].some((v,i)=>v!==savedDet[i]);
+  $('save').hidden=!dirty;
+  thrPreview=savedDet&&thr.value!==savedDet[0]?p:null;
+  thrVerdict();
+}
+thr.oninput=ref.oninput=rise.oninput=detChanged;
+$('undo').onclick=()=>{[thr.value,ref.value,rise.value]=savedDet;detChanged();};
+$('apply').onclick=()=>{
+  const now=[thr.value,ref.value,rise.value], p=now[0]===savedDet[0]?threshold:paOf(+now[0]);
+  postCfg('threshold='+p.toFixed(4)+'&refractoryMs='+now[1]+'&riseDb='+now[2]).then(()=>{
+    threshold=p;savedDet=now;detChanged();
+  }).catch(quiet);
+};
+
+// ---- learned pitch and tone filter ----
+let learned=[0,0];                 // tone filter pitches, marked on the spectrum
+const learnBtn=$('learn'), tone=$('tone');
+const hzTxt=(a,b)=>hzNote(a)+(b>0?' and '+Math.round(b)+' Hz':'');
+function showLearned(){txt('learnSt',learned[0]>0?'Learned: '+hzTxt(learned[0],learned[1])+'. Ignores other sounds.':'Learn the pitch first');}
+learnBtn.onclick=()=>{
+  learnBtn.disabled=true;
+  fetch('/api/learn/start',{method:'POST'}).then(r=>r.json()).then(j=>{
+    if(!j.ok){toast('Could not start: '+(j.err||'error'),'alert');learnBtn.disabled=false;return;}
+    learnBtn.textContent='Waiting for a strike (60 s)\u2026';
+    const iv=setInterval(async()=>{
+      try{
+        const s=await getJ('/api/learn/status');
+        if(s.armed)return;
+        clearInterval(iv);learnBtn.disabled=false;learnBtn.textContent='Learn from the next strike';
+        if(s.valid){learned=[s.f1,s.f2];showLearned();toast('Learned '+hzTxt(s.f1,s.f2));}
+        else toast('No strike heard. Try again.','alert');
+      }catch(e){}
+    },1000);
+  }).catch(()=>{toast('Could not start','alert');learnBtn.disabled=false;});
+};
+fetch('/api/learn/status').then(r=>r.json()).then(s=>{
+  tone.checked=!!s.enabled;learned=[s.saved1||0,s.saved2||0];showLearned();
+}).catch(()=>{});
+tone.onchange=()=>postCfg('toneEnabled='+(tone.checked?1:0)).then(()=>{
+  if(tone.checked&&!learned[0])toast('On, but no pitch is learned yet','alert');
+}).catch(quiet);
+
+// ---- simple settings ----
+function recCfg(){
+  postCfg('recEnabled='+($('recEn').checked?1:0)+'&eventGapSec='+$('evGap').value+'&recMaxSec='+$('recMax').value)
+    .then(()=>run('ev')).catch(quiet);
+}
+$('recEn').onchange=$('evGap').onchange=$('recMax').onchange=recCfg;
+$('micCh').onchange=function(){postCfg('micChannel='+this.value).catch(quiet);};
+$('lvlSec').onchange=function(){postCfg('levelSec='+this.value).then(()=>run('sd')).catch(quiet);};
+$('tzSel').onchange=function(){postCfg('tz='+encodeURIComponent(this.value)).then(devTime).catch(quiet);};
+// The device's own idea of local time, so a wrong zone shows.
+function devTime(){fetch('/api/config').then(r=>r.json()).then(c=>txt('tzNow',c.localTime||'waiting for internet time')).catch(()=>{});}
+$('look').onchange=function(){try{this.value?localStorage.setItem('look',this.value):localStorage.removeItem('look');}catch(e){}setLook();};
+
 // ---- firmware-update password ----
 let upSet=false;
 function showUp(set){
   upSet=!!set;$('upOld').hidden=!upSet;
-  $('upNew').placeholder=upSet?'new password (blank = remove)':'new password';
-  $('upSt').textContent=upSet?'set':'none';
+  $('upNew').placeholder=upSet?'New (blank removes it)':'New password';
+  txt('upSt',upSet?'Set':'Not set');
 }
-$('upForm').onsubmit=async e=>{
+$('upForm').onsubmit=e=>{
   e.preventDefault();
-  const o=$('upOld').value,n=$('upNew').value,info=$('upInfo');
-  if(!n&&!upSet){info.textContent='Type a password first (4 to 32 characters).';return;}
-  if(!n&&!confirm('Remove the update password?\n\nAnyone on your network could then install firmware.'))return;
-  info.textContent='Saving…';
+  if(!$('upNew').value&&!upSet){txt('upInfo','Type a password first (4 to 32 characters).');return;}
+  if(!$('upNew').value)ask('Remove the update password?','Anyone on your network could then install firmware.','Remove',upSave);
+  else upSave();
+};
+async function upSave(){
+  const o=$('upOld').value,n=$('upNew').value;
+  txt('upInfo','Saving\u2026');
   try{
     // X-Clockerator: the device only takes this from its own page.
     const j=await (await fetch('/api/updpass',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Clockerator':'1'},
       body:'old='+encodeURIComponent(o)+'&new='+encodeURIComponent(n)})).json();
-    if(!j.ok){info.textContent='Not saved: '+j.err+'.';return;}
+    if(!j.ok){txt('upInfo','Not saved: '+j.err+'.');return;}
     $('upOld').value='';$('upNew').value='';showUp(j.set);
-    info.textContent=j.set?'Saved. Update firmware now asks you to sign in as admin with it.'+
+    txt('upInfo',j.set?'Saved. The update page now asks you to sign in as admin with it.'+
         (j.ide?'':' Arduino IDE network uploads switch to it after the next restart; until then they need the old one.')
-      :'Removed.'+(j.ide?'':' Arduino IDE network uploads still need the old one until the next restart.');
-  }catch(x){info.textContent='Could not reach the device.';}
-};
-$('apply').onclick=()=>{
-  const p=paOf(+thr.value);
-  postCfg('threshold='+p.toFixed(4)+'&refractoryMs='+ref.value+'&riseDb='+rise.value).then(()=>{
-    threshold=p;thrPreview=null;flashSaved('saved');
-  });
-};
-$('micCh').onchange=function(){postCfg('micChannel='+this.value);};
+      :'Removed.'+(j.ide?'':' Arduino IDE network uploads still need the old one until the next restart.'));
+  }catch(x){txt('upInfo','Could not reach the device.');}
+}
 
-// ---- Clock panel: the clock's ticks (rate, beat, stops) ----
+// ---- dial and clock ----
+{
+  const NUM=['XII','I','II','III','IIII','V','VI','VII','VIII','IX','X','XI'];
+  let s='<circle cx="200" cy="200" r="197" fill="var(--bezel)"/><circle cx="200" cy="200" r="187" fill="var(--dial)"/><g stroke="var(--mark)">';
+  for(let i=0;i<60;i++)s+='<path d="M200 17V'+(i%5?24:29)+'" stroke-width="'+(i%5?1.4:4)+'" transform="rotate('+i*6+' 200 200)"/>';
+  s+='</g><g fill="none" stroke="var(--mark)"><circle cx="200" cy="200" r="164"/><circle cx="200" cy="200" r="118"/><circle cx="200" cy="137" r="37"/><g opacity=".5"><circle cx="146" cy="212" r="11"/><circle cx="254" cy="212" r="11"/></g></g>';
+  NUM.forEach((n,i)=>s+='<text x="200" y="72" font-size="33" transform="rotate('+i*30+' 200 200)">'+n+'</text>');
+  for(let i=0;i<12;i++)s+='<path d="M200 100v'+(i%3?5:9)+'" stroke="var(--mark)" stroke-width="1.4" transform="rotate('+i*30+' 200 137)"/>';
+  s+='<g fill="var(--mark)"><circle cx="146" cy="212" r="7"/><circle cx="254" cy="212" r="7"/></g><g class="hands off" id="hands" fill="var(--hand)">'+
+    '<g id="hS" style="transform-origin:200px 137px"><path d="M199 148L199.5 103h1L201 148z" stroke="var(--hand)"/><circle cx="200" cy="137" r="3.5"/></g>'+
+    '<g id="hH" style="transform-origin:200px 200px"><path d="M196 206l1.5-62c-13-8-10-24 2.5-40 12.5 16 15.5 32 2.5 40l1.5 62z"/></g>'+
+    '<g id="hM" style="transform-origin:200px 200px"><path d="M197 212l1-92c-6-5-6-13 2-24 8 11 8 19 2 24l1 92zM199 100l1-62 1 62z" stroke="var(--hand)"/></g></g>'+
+    '<circle cx="200" cy="200" r="7.5" fill="var(--bezel)" stroke="var(--mark)"/>';
+  $('dial').innerHTML=s;
+}
+let turns=0,lastS=-1;              // whole turns, so the second hand never runs back
+function hands(d){
+  const s=d.getSeconds();if(s<lastS)turns++;lastS=s;
+  const m=d.getMinutes()+s/60,h=d.getHours()%12+m/60;
+  $('hS').style.transform='rotate('+(turns*360+s*6)+'deg)';
+  $('hM').style.transform='rotate('+m*6+'deg)';$('hH').style.transform='rotate('+h*30+'deg)';
+}
+function clockTick(){
+  const ok=st&&st.timeValid,off=pollFails>=3,d=devNow(),t=tk&&tk.d,stopped=t&&t.on&&t.st===4&&t.since;
+  txt('now',off?'Device offline':ok?dayStr(d)+', '+hms(d):st?'Waiting for internet time':'');
+  $('hands').classList.toggle('off',!stopped&&(!ok||off));
+  if(stopped)hands(new Date(t.since*1000));else if(ok&&!off)hands(d);
+  $('dial').setAttribute('aria-label',stopped?'Clock dial showing when the clock stopped':'Clock dial showing the device time');
+  setTimeout(clockTick,1005-devNow().getTime()%1000);
+}
+
+// ---- the clock's ticks (rate, beat, stops) ----
 const TK_N=120;                    // beats on the timing plot (firmware TK_PLOT_N)
-const tk={seg:-1,seq:0,pts:[],tp:0,one:0,on:1,busy:false};
-const tkc=$('tkPlot'),tkx=tkc.getContext('2d');
-const sgn=(v,d)=>(v<0?'−':'+')+Math.abs(v).toFixed(d);
-function fmtDur(s){
-  if(s<90)return Math.round(s)+' s';
-  if(s<5400)return Math.round(s/60)+' min';
-  const h=Math.floor(s/3600),m=Math.round(s%3600/60);
-  return h+' h'+(m&&h<10?' '+m+' min':'');
+tk={seg:-1,seq:0,pts:[],d:null};
+// "Gaining 3 seconds a day"
+function rateWords(r){
+  const a=Math.abs(r); if(a<0.5)return 'Keeping time';
+  const n=Math.round(a);
+  return (r>0?'Gaining ':'Losing ')+(a<90?plural(n,'second'):(a/60).toFixed(1)+' minutes')+' a day';
 }
-const hhmm=e=>new Date(e*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
-const fastSlow=r=>Math.abs(r)<0.05?'on time':r>0?'fast':'slow';
-function showTicks(d){
-  tk.on=d.on;tk.tp=d.tp;tk.one=d.one;
-  const st=$('tkState');let cls='',m='',s='';
-  if(!d.on){m='Off';s='turn Ticks on below';}
-  else if(d.st===3){cls='on';m='Ticking';s=d.lockS?'followed for '+fmtDur(d.lockS):'';}
-  else if(d.st===2){cls='wait';m='Found a steady tick, checking it holds…';}
-  else if(d.st===4){cls='off';m='Stopped'+(d.since?' at '+hhmm(d.since):'');s='no ticks heard since';}
-  else{cls='wait';m='Listening for ticks…';
-    s=d.cps!=null?'hearing '+d.cps.toFixed(1)+' sounds/s'+(d.loud!=null?', loudest '+Math.round(d.loud)+' dB over background':''):'';}
-  st.className='sdstate '+cls;$('tkMsg').textContent=m;$('tkSince').textContent=s;
-  const live=d.st===2||d.st===3;
-  const perDay=v=>sgn(v,Math.abs(v)<10?1:0)+'<small>s/day</small>';     // numbers only: safe as HTML
-  $('tkRate').innerHTML=d.rate!=null?perDay(d.rate):'—';
-  $('tkRateS').textContent=d.rate!=null?fastSlow(d.rate)+' · '+d.rateMin+' min':live?'after 3 min':' ';
-  $('tkR24').innerHTML=d.r24!=null?perDay(d.r24):'—';
-  $('tkR24S').textContent=d.r24!=null?fastSlow(d.r24)+' · '+fmtDur(d.r24H*3600):live?'after 30 min':' ';
-  if(live&&d.one){$('tkDiff').textContent='?';$('tkDiffS').textContent='only one heard';}
-  else if(d.diff!=null){
-    const pc=Math.abs(d.diff)/(d.beat*10);
-    $('tkDiff').textContent=(Math.abs(d.diff)<10?Math.abs(d.diff).toFixed(1):Math.round(Math.abs(d.diff)))+' ms';
-    $('tkDiffS').textContent=pc<=1?'in beat':pc<=3?'slightly out':'out of beat';
-  }else{$('tkDiff').textContent='—';$('tkDiffS').textContent=' ';}
-  $('tkIv').textContent=d.tick!=null?d.tick.toFixed(1)+' / '+d.tock.toFixed(1)+' ms':'—';
-  $('tkLvl').textContent=d.lvl!=null?Math.round(d.lvl)+' dB':'—';
-  $('tkLvlS').textContent=d.lvl!=null?(d.miss?d.miss+' not heard':'above background'):' ';
-  $('tkBeat').textContent=d.beat!=null?d.beat.toFixed(5)+' s':'—';
-  $('tkGain').textContent=d.gain!=null?sgn(d.gain,2)+' s'+(d.since&&d.st===3?' since '+hhmm(d.since):''):'—';
-  $('tkSpread').textContent=d.spread!=null?'±'+d.spread.toFixed(1)+' ms':'—';
-  $('tkCal').textContent=d.calSrc?sgn(d.cal,1)+' ppm, corrected ('+(d.calSrc===2?'saved, ':'')+'checked over '+fmtDur(d.calH*3600)+')'
-                                 :'checking against internet time (takes ~2 h)';
+const outPc=d=>Math.abs(d.diff)/(d.beat*10);       // tick-tock difference, % of the beat
+const ms1=v=>Math.abs(v)<10?Math.abs(v).toFixed(1):Math.round(Math.abs(v)).toFixed(0);
+const perDay=v=>sgn(v,Math.abs(v)<10?1:0);
+function hearing(d){
+  return d.cps!=null?'It hears '+d.cps.toFixed(1)+' sounds a second'+(d.loud!=null?', the loudest '+Math.round(d.loud)+' dB above the room':'')+'.':'';
 }
-function drawTicks(){
-  const dpr=window.devicePixelRatio||1,W=Math.round((tkc.clientWidth||400)*dpr),H=Math.round(160*dpr);
-  if(tkc.width!==W||tkc.height!==H){tkc.width=W;tkc.height=H;}
-  tkx.clearRect(0,0,W,H);
-  tkx.font=(10*dpr)+'px '+CV('--mono');tkx.fillStyle=CV('--axis');
+// Numbers and fixed words only below, so building HTML from them is safe.
+const cells=(a,p)=>a.map(([k,v,u,n])=>'<div><dt>'+k+'</dt><dd>'+v+(u&&v!=='\u2014'?' <small>'+u+'</small>':'')+'</dd>'+(p?'<p>'+(n||'&nbsp;')+'</p>':'')+'</div>').join('');
+function paintTicks(){
+  if(pollFails>=3){
+    $('hero').classList.add('stop');txt('heroH','No connection');put('figs','');
+    txt('heroP','The device isn\u2019t answering. Check that it has power and WiFi. This page connects again by itself.');
+    return;
+  }
+  const d=tk.d; if(!d) return;
+  const live=d.st===2||d.st===3, stopped=d.on&&d.st===4, r=d.r24!=null?d.r24:d.rate, last=evList()[0];
+  const lastC=last&&last.t?when(last.t):'\u2014';
+  let h,p,f;
+  if(!d.on){h='Listening for chimes';p='Following the ticks is off, so there is no rate. Turn it on under Timing.';}
+  else if(stopped){
+    h='Stopped at '+(d.since?hm(new Date(d.since*1000)):'an unknown time');
+    p=(d.since?'No ticks for '+fmtDur(Math.max(0,devNow()/1000-d.since))+'. ':'')+'The weights may need winding, or something is touching the pendulum.';
+  }
+  else if(d.st===3){
+    h=r!=null?rateWords(r):'Ticking';
+    const b=d.one?'Only one of tick and tock is heard':d.diff==null?'':outPc(d)<=1?'In beat':outPc(d)<=3?'Slightly out of beat':'Out of beat';
+    p=(b?b+', ticking':'Ticking')+' since '+(d.since?when(d.since):'just now')+'.'+(r==null?' The rate shows 3 minutes after the ticks are found.':'');
+  }
+  else if(d.st===2){h='Found a steady tick';p='Checking that it holds.';}
+  else{h='Listening for ticks';p=hearing(d);}
+  f=d.st===3&&d.on?[['Last '+(d.rateMin||10)+' minutes',d.rate!=null?perDay(d.rate):'\u2014','s/day'],
+      [d.gain<0?'Lost in total':'Gained in total',d.gain!=null?sgn(d.gain,1):'\u2014','s'],['Beat even within',d.diff!=null&&!d.one?ms1(d.diff):'\u2014','ms']]
+    :[['Last chime',lastC],['Strikes since start-up',st?st.chimes:'\u2014'],['Room now',st&&st.ambient>0?dB(st.ambient).toFixed(0):'\u2014','dB']];
+  $('hero').classList.toggle('stop',!!stopped);
+  txt('heroH',h);txt('heroP',p);put('figs',cells(f));
+
+  // Timing view
+  txt('tkH',!d.on?'Off':stopped?h:d.st===3?'Ticking':h);
+  txt('tkSince',!d.on?'turn it on below':stopped?'last tick '+(d.since?when(d.since):''):d.st===3?'since '+(d.since?when(d.since):'just now'):d.st===1?hearing(d):'');
+  put('big',cells([
+    ['Last '+(d.rateMin||10)+' minutes',d.rate!=null?perDay(d.rate):'\u2014',d.rate!=null?'s/day':'',d.rate!=null?(Math.abs(d.rate)<.05?'on time':d.rate>0?'gaining':'losing'):live?'shows after 3 min':''],
+    ['Over the day',d.r24!=null?perDay(d.r24):'\u2014',d.r24!=null?'s/day':'',d.r24!=null?'last '+fmtDur(d.r24H*3600):live?'shows after 30 min':''],
+    ['Beat difference',live&&d.one?'?':d.diff!=null?ms1(d.diff):'\u2014',d.diff!=null&&!d.one?'ms':'',live&&d.one?'only one heard':d.diff!=null?(outPc(d)<=1?'in beat':outPc(d)<=3?'slightly out':'out of beat'):''],
+    [d.gain<0?'Lost':'Gained',d.gain!=null?sgn(d.gain,Math.abs(d.gain)<10?2:1):'\u2014',d.gain!=null?'s':'',d.gain!=null?'in '+fmtDur(d.lockS):'']],1));
+  const two=live&&!d.one&&d.tick!=null;
+  $('beatC').hidden=!live;
+  if(two){
+    const w=d.tick/(d.tick+d.tock)*100,pc=outPc(d),k=pc<=1?'':pc<=3?'warn':'bad',lim=ms1(d.beat*10);
+    put('bal','<span style="width:'+w.toFixed(2)+'%">tick to tock '+d.tick.toFixed(0)+' ms</span><span style="width:'+(100-w).toFixed(2)+'%">tock to tick '+d.tock.toFixed(0)+' ms</span>');
+    $('beatSay').className='st '+k;
+    put('beatSay',ic(k?'alert':'ok')+'<span>'+(k==='bad'?'No.':k?'Not quite.':'Yes.')+' The gaps differ by '+ms1(d.diff)+' ms; up to '+lim+' ms is fine.</span>');
+  }else if(live){
+    put('bal','');$('beatSay').className='st warn';
+    put('beatSay',ic('alert')+'<span>'+(d.one?'Only one of tick and tock is heard, so it can\u2019t be told. Move the microphone a little.':'Measuring\u2026')+'</span>');
+  }
+  $('bal').hidden=!two;
+  let ah='To regulate it',a;
+  if(!d.on)a='Turn on \u201cFollow the ticks\u201d to measure the rate.',ah='Ticks are off';
+  else if(stopped)ah='Getting it going again',a='Check that the weights are wound and nothing touches the pendulum, then give the pendulum a gentle push. The ticks are found again within about half a minute.';
+  else if(!live)ah='If no ticks are found',a='Check that Beat below matches your clock, choose a lower Sensitivity, or move the microphone closer to the movement.';
+  else if(r==null)a='Wait until the rate shows, about 3 minutes after the ticks are found.';
+  else if(Math.abs(r)<0.5)a='It keeps time. Nothing to do.';
+  else a='It '+(r>0?'gains, so lower':'loses, so raise')+' the pendulum bob '+(Math.abs(r)<10?'very slightly':'a little')+'. Wait 10 minutes for the plot to settle, then read the rate again.';
+  txt('advH',ah);txt('adv',a);
+  txt('tkBeat',d.beat!=null?d.beat.toFixed(5)+' s':'\u2014');
+  txt('tkSpread',d.spread!=null?d.spread.toFixed(1)+' ms':'\u2014');
+  txt('tkLvl',d.lvl!=null?Math.round(d.lvl)+' dB':'\u2014');
+  txt('tkMiss',live?String(d.miss):'\u2014');
+  txt('tkCal',d.calSrc?sgn(d.cal*0.0864,1)+' s/day':'Checking');       // ppm -> seconds a day
+  txt('tkCalS',d.calSrc?'Corrected. '+(d.calSrc===2?'Kept from before, checked':'Checked')+' against internet time over '+fmtDur(d.calH*3600)
+                       :'Against internet time; takes about 2 hours');
+  txt('slope',live&&d.rate!=null&&Math.abs(d.rate)>=.5?(d.rate>0?'Falling: it is gaining.':'Rising: it is losing.'):'');
+}
+function drawBeats(){
+  const c=$('beats'); if(!c.offsetParent) return;
+  const [x,w,h]=fit(c), d=tk.d, bot=h-20, top=10;
+  x.clearRect(0,0,w,h);
   const pts=tk.pts.filter(p=>p.ms!==null);
-  if(pts.length<2){
-    tkx.textAlign='center';tkx.font=(12*dpr)+'px '+CV('--body');
-    tkx.fillText(tk.on?'Each beat shows here, early or late against a perfect clock':'Ticks are off',W/2,H/2+4*dpr);
-    tkx.textAlign='start';return;
+  if(pts.length<2||!d||d.st===4){
+    x.fillStyle=C.dim;x.textAlign='center';
+    x.fillText(d&&!d.on?'Ticks are off':d&&d.st===4?'No ticks to show':'Each beat shows here once ticks are found',w/2,h/2);x.textAlign='start';return;
   }
   // fills from the left until two minutes of beats are in, then scrolls
-  const nEnd=tk.pts[tk.pts.length-1].n,n0=Math.max(nEnd-TK_N+1,tk.pts[0].n),pad=8*dpr,bot=H-14*dpr;
+  const n0=Math.max(tk.pts[tk.pts.length-1].n-TK_N+1,tk.pts[0].n);
   let lo=Infinity,hi=-Infinity;
   for(const p of pts){if(p.ms<lo)lo=p.ms;if(p.ms>hi)hi=p.ms;}
   const mid=(lo+hi)/2,half=Math.max(0.5,(hi-lo)/2*1.15);
-  const Y=ms=>pad+(bot-pad)/2-(ms-mid)/half*((bot-pad)/2),X=n=>(n-n0+0.5)/TK_N*W;
+  const Y=v=>(top+bot)/2-(v-mid)/half*(bot-top)/2, pw=w-88, X=n=>(n-n0+0.5)/TK_N*pw;   // pw: the labels have the rest
   // gridlines at a round step, labelled relative to the middle
-  const raw=half/2,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,5,10].map(k=>k*mag).find(v=>v>=raw);
-  tkx.strokeStyle=CV('--grid');tkx.lineWidth=1;
-  for(let k=-Math.floor(half/step);k<=Math.floor(half/step);k++){
-    const y=Y(mid+k*step);tkx.beginPath();tkx.moveTo(0,y);tkx.lineTo(W,y);tkx.stroke();
-    if(k){tkx.textAlign='right';
-      tkx.fillText((k>0?'+':'−')+String(+(Math.abs(k)*step).toPrecision(3))+' ms',W-4*dpr,y-3*dpr);
-      tkx.textAlign='start';}
+  const raw=half/2.5,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,2.5,5,10].map(k=>k*mag).find(v=>v>=raw),K=Math.floor(half/step);
+  const lab=[];
+  for(let k=-K;k<=K;k++){
+    const y=Y(mid+k*step);x.strokeStyle=C.line;x.lineWidth=k?1:2;x.beginPath();x.moveTo(0,y);x.lineTo(pw,y);x.stroke();
+    lab.push([k?+(Math.abs(k)*step).toPrecision(3)+' ms '+(k>0?'late':'early'):'0 ms',y+4]);
   }
-  tkx.fillText('late ↑',4*dpr,12*dpr);tkx.fillText('early ↓',4*dpr,bot-4*dpr);
-  const r=Math.max(1.6*dpr,Math.min(3*dpr,W/TK_N/2.2));
+  const r=Math.max(1.6,Math.min(3.2,pw/TK_N/2.2));
   for(const p of tk.pts){
     if(p.n<n0)continue;
-    if(p.ms===null){tkx.fillStyle=CV('--faint');tkx.fillRect(X(p.n)-dpr/2,bot+4*dpr,dpr,6*dpr);continue;}
-    tkx.fillStyle=tk.one||p.p===tk.tp?CV('--trace'):CV('--dim');
-    tkx.beginPath();tkx.arc(X(p.n),Y(p.ms),r,0,6.283);tkx.fill();
+    if(p.ms===null){x.fillStyle=C.dim;x.fillRect(X(p.n)-.5,bot+8,1.5,7);continue;}
+    x.beginPath();x.arc(X(p.n),Y(p.ms),r,0,6.283);x.strokeStyle=x.fillStyle=C.steel;x.lineWidth=1.4;
+    if(d.one||p.p===d.tp)x.fill();else x.stroke();
   }
+  x.fillStyle=C.dim;for(const [t,y] of lab)x.fillText(t,pw+8,y);
 }
-async function pollTicks(){
-  if(tk.busy||document.hidden)return;
-  tk.busy=true;let again=false;
-  try{
-    const d=await (await fetchT('/api/ticks?seg='+tk.seg+'&since='+tk.seq)).json();
-    if(d.seg!==tk.seg){tk.seg=d.seg;tk.pts=[];}
-    const ps=d.pts||[];
-    ps.forEach((p,i)=>tk.pts.push({n:d.from+i,p:p?p[0]:0,ms:p?p[1]:null}));
-    if(tk.pts.length>TK_N)tk.pts.splice(0,tk.pts.length-TK_N);
-    tk.seq=d.from+ps.length;again=tk.seq<d.seq;
-    showTicks(d);drawTicks();
-  }catch(e){}
-  tk.busy=false;
-  if(again)setTimeout(pollTicks,0);
-}
-setInterval(pollTicks,1000);pollTicks();
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollTicks();});
-function tkSave(body){
-  postCfg(body).then(j=>{if(!j.ok)return;flashSaved('tkSaved');tk.seg=-1;tk.pts=[];pollTicks();});
-}
-$('tkOn').onchange=function(){tkSave('tickOn='+this.value);};
+job('tick',async()=>{
+  if(document.hidden||!inView('overview','timing'))return;
+  const d=await getJ('/api/ticks?seg='+tk.seg+'&since='+tk.seq);
+  if(d.seg!==tk.seg){tk.seg=d.seg;tk.pts=[];}
+  const ps=d.pts||[];
+  ps.forEach((p,i)=>tk.pts.push({n:d.from+i,p:p?p[0]:0,ms:p?p[1]:null}));
+  if(tk.pts.length>TK_N)tk.pts.splice(0,tk.pts.length-TK_N);
+  tk.seq=d.from+ps.length;tk.d=d;
+  JOBS.tick.again=tk.seq<d.seq;
+  paintTicks();drawBeats();
+},()=>view==='timing'?1000:2500);
+const tkSave=b=>postCfg(b).then(()=>{tk.seg=-1;tk.pts=[];run('tick');}).catch(quiet);
+$('tkOn').onchange=function(){tkSave('tickOn='+(this.checked?1:0));};
 $('tkBeatSel').onchange=function(){tkSave('tickBeat='+this.value);};
 $('tkDbSel').onchange=function(){tkSave('tickDb='+this.value);};
-$('lvlSec').onchange=function(){postCfg('levelSec='+this.value).then(j=>{if(j.ok)flashSaved('lvlSaved');});};
 
-const learnSt=$('learnSt');
-let learned=[0,0];                 // tone filter pitches, marked on the spectrum
-const learnBtn=$('learn');
-learnBtn.onclick=()=>{
-  learnBtn.disabled=true;
-  fetch('/api/learn/start',{method:'POST'}).then(r=>r.json()).then(j=>{
-    if(!j.ok){learnSt.textContent='could not start: '+(j.err||'error');learnBtn.disabled=false;return;}
-    learnSt.textContent='listening — let the clock strike (60 s)';
-    const iv=setInterval(async()=>{
-      try{
-        const st=await (await fetch('/api/learn/status')).json();
-        if(st.armed)return;
-        clearInterval(iv);learnBtn.disabled=false;
-        learnSt.textContent=st.valid?
-          'learned: '+st.f1.toFixed(0)+' Hz'+(st.f2>0?' + '+st.f2.toFixed(0)+' Hz':'')
-          : 'no strike heard — try again';
-        if(st.valid)learned=[st.f1,st.f2];
-      }catch(e){}
-    },1000);
-  }).catch(()=>{learnSt.textContent='could not start';learnBtn.disabled=false;});
-};
-const toneEn=$('toneEn');
-fetch('/api/learn/status').then(r=>r.json()).then(st=>{
-  toneEn.value=st.enabled?'1':'0';
-  if(st.saved1>0)learnSt.textContent='learned: '+st.saved1.toFixed(0)+' Hz'+(st.saved2>0?' + '+st.saved2.toFixed(0)+' Hz':'');
-  learned=[st.saved1||0,st.saved2||0];
-});
-toneEn.onchange=function(){postCfg('toneEnabled='+this.value);};
-
-// ---- Microphone health ----
-const VCLS={listening:'good',starting:'dim','no data':'bad','no i2s':'bad',clipping:'warn','too quiet':'warn'};
-const pct=d=>Math.max(0,Math.min(100,(d-30)/90*100));   // 30..120 dB -> 0..100%
-async function pollMic(){
-  try{
-    const m=await (await fetch('/api/mic')).json();
-    const v=$('mVerdict');
-    v.textContent=m.status.charAt(0).toUpperCase()+m.status.slice(1);
-    v.className='gverdict '+(VCLS[m.status]||'dim');
-    $('mAdvice').textContent=m.advice;
-    const trg=dB(paOf(m.ambientDb)+threshold);
-    $('mFill').style.width=pct(m.levelDb)+'%';
-    $('mAmb').style.left=pct(m.ambientDb)+'%';
-    $('mTrg').style.left=pct(trg)+'%';
-    $('mLvl').textContent=m.levelDb.toFixed(1)+' dB';
-    $('mAmbV').textContent=m.ambientDb.toFixed(1)+' dB';
-    $('mTrgV').textContent=trg.toFixed(1)+' dB';
-    $('mSps').textContent=m.sps+' / '+Math.round(m.rate);
-    $('mGap').textContent=m.gapMs.toFixed(1)+' ms';
-    $('mLost').textContent=m.lostMs+' ms';
-    audioRate=m.audioRate||audioRate;
-    $('mAud').textContent=Math.round(m.audioRate)+' Hz';
-    $('mRep').textContent=m.repeatPct<0?'(needs sound)':m.repeatPct+' %';
-    const half=c=>c===2?'high':'low', other=m.channel===2?m.loDb:m.hiDb;
-    $('mCh').textContent='using '+half(m.channel)+' half · other: '+
-      (other<0?'constant':other.toFixed(0)+' dB');
-  }catch(e){}
-  setTimeout(pollMic,500);
-}
-pollMic();
+// ---- microphone ----
+let mic=null, audioRate=10000;
+job('mic',async()=>{
+  if(document.hidden)return;
+  const m=mic=await getJ('/api/mic');
+  audioRate=m.audioRate||audioRate;
+  paintHealth();
+  if(view!=='sound')return;
+  const pct=d=>Math.max(0,Math.min(100,(d-30)/90*100)), trg=dB(paOf(m.ambientDb)+threshold);   // 30..120 dB
+  $('mF').style.width=pct(m.levelDb)+'%';
+  $('mR').style.left=pct(m.ambientDb)+'%';$('mR').className=pct(m.ambientDb)<9?'lo':'';
+  $('mT').style.left=pct(trg)+'%';
+  const ok=m.status==='listening';
+  $('mSay').className='st'+(ok||m.status==='starting'?'':' bad');
+  put('mSay',ic(ok?'ok':'alert')+'<span>'+(ok?'Working well':esc(m.status.charAt(0).toUpperCase()+m.status.slice(1)))+'</span>');
+  txt('mAdvice',m.advice);
+  txt('mLvl',m.levelDb.toFixed(1)+' dB');txt('mAmb',m.ambientDb.toFixed(1)+' dB');txt('mTrg',trg.toFixed(1)+' dB');
+  txt('mSps',m.sps+' of '+Math.round(m.rate));txt('mGap',m.gapMs.toFixed(1)+' ms');txt('mLost',m.lostMs+' ms');
+  txt('mAud',Math.round(m.audioRate)+' Hz');txt('mRep',m.repeatPct<0?'needs sound':m.repeatPct+' %');
+  const other=m.channel===2?m.loDb:m.hiDb;
+  txt('mCh','Using the '+(m.channel===2?'high':'low')+' half; the other is '+(other<0?'constant':other.toFixed(0)+' dB'));
+},()=>view==='sound'?500:10000);
 
 // ---- SD card ----
-function ago(s){
-  if(s<60) return s+'s ago';
-  if(s<5400) return Math.floor(s/60)+'m ago';
-  return Math.floor(s/3600)+'h ago';
-}
-let sdToday='', wiping=false;       // wiping: "Delete all data" running on the card
-const plural=(n,w)=>n+' '+w+(n===1?'':'s');
-const inTime=s=>s<60?s+' s':Math.ceil(s/60)+' min';
-async function sdRefresh(){
-  try{
-    const d=await (await fetch('/api/sd')).json();
-    const st=$('sdState');
-    st.className='sdstate '+(d.ready?'on':'off');
-    $('sdMsg').textContent=d.wipe?'Deleting all data…':d.ready?(d.msg==='recording'?'Logging to the SD card':d.msg):d.msg;
-    $('sdNext').textContent=d.wipe?'· '+plural(d.wipeFiles,'file')+' deleted':
-      d.ready?'':(d.retryIn?'· next check in '+inTime(d.retryIn):'· checking…');
-    $('sdRetry').hidden=!!d.ready;
-    if(d.wipe){
-      wiping=true;$('wipe').disabled=true;
-      $('devInfo').textContent='Deleting… '+plural(d.wipeFiles,'file')+' so far. Chimes are still detected meanwhile.';
-    }else if(wiping){
-      wiping=false;$('wipe').disabled=false;
-      $('devInfo').textContent='All data deleted: '+plural(d.wipeFiles,'file')+
-        (d.wipeFailed?', '+d.wipeFailed+' could not be deleted':'')+'.';
-    }
-    $('sdCard').textContent=d.ready?(d.cardMB>=1024?(d.cardMB/1024).toFixed(1)+' GB':d.cardMB+' MB')+(d.fat===64?' exFAT':' FAT'+d.fat):'—';
-    $('sdLast').textContent=d.lastWrite?ago(Math.max(0,d.now-d.lastWrite)):'—';
-    $('sdPend').textContent=plural(d.pending,'strike')+', '+plural(d.levelsPending,'level row');
-    $('sdCh').textContent=d.chimesSaved+(d.chimesLost?' ('+d.chimesLost+' lost)':'');
-    $('sdEv').textContent=d.eventsSaved;
-    $('sdLv').textContent=d.levelRows+(d.levelsDropped?' ('+d.levelsDropped+' dropped)':'');
-    $('sdErr').textContent=d.errors;
-    sdToday=d.today;
-    const a=$('todayLvl');
-    if(d.today&&d.levelSec){
-      a.href='/api/sd/get?f='+encodeURIComponent('/levels/'+d.today.slice(0,7)+'/'+d.today+'.csv');
-      a.style.opacity=1;
-    }else{a.removeAttribute('href');a.style.opacity=.45;}
-  }catch(e){}
-}
-async function pollSd(){await sdRefresh();setTimeout(pollSd,wiping?1000:5000);}
-pollSd();
-$('sdRetry').onclick=async()=>{
-  const b=$('sdRetry'),r=$('sdInfo');
-  b.disabled=true;b.textContent='Checking…';
-  r.textContent='';
+let sd=null, wiping=false;         // wiping: "Delete all data" running on the card
+const ago=s=>s<60?s+' s ago':s<5400?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago';
+const sdSize=d=>d.cardMB>=1024?(d.cardMB/1024).toFixed(1)+' GB':d.cardMB+' MB';
+job('sd',async()=>{
+  if(document.hidden&&!wiping)return;
+  const d=sd=await getJ('/api/sd');
+  if(d.wipe){
+    wiping=true;$('wipe').disabled=true;
+    txt('devInfo','Deleting\u2026 '+plural(d.wipeFiles,'file')+' so far. Chimes are still detected meanwhile.');
+  }else if(wiping){
+    wiping=false;$('wipe').disabled=false;
+    txt('devInfo','All data deleted: '+plural(d.wipeFiles,'file')+(d.wipeFailed?', '+d.wipeFailed+' could not be deleted':'')+'.');
+  }
+  paintHealth();paintChip();
+  const m=d.msg.charAt(0).toUpperCase()+d.msg.slice(1);
+  $('sdSay').className='st'+(d.ready?'':' bad');
+  put('sdSay',ic(d.ready?'ok':'alert')+'<span>'+esc(d.wipe?'Deleting all data\u2026':d.ready?(d.msg==='recording'?'Saving to the card.':m):
+    m+'. '+(d.retryIn?'Next check in '+(d.retryIn<60?d.retryIn+' s':Math.ceil(d.retryIn/60)+' min')+'.':'Checking\u2026'))+'</span>');
+  $('sdRetryBox').hidden=!!d.ready;$('sdBench').hidden=!d.ready;
+  txt('sdCard',d.ready?sdSize(d)+(d.fat===64?', exFAT':', FAT'+d.fat):'\u2014');
+  txt('sdLast',d.lastWrite?ago(Math.max(0,d.now-d.lastWrite)):'\u2014');
+  txt('sdPend',plural(d.pending,'strike')+', '+plural(d.levelsPending,'level row'));
+  txt('sdSaved',plural(d.chimesSaved,'strike')+(d.chimesLost?' ('+d.chimesLost+' lost)':'')+', '+plural(d.eventsSaved,'chime')+', '+
+    plural(d.levelRows,'level row')+(d.levelsDropped?' ('+d.levelsDropped+' dropped)':''));
+  txt('sdErr',String(d.errors));
+  const a=$('todayLvl'),has=d.ready&&d.today&&d.levelSec;
+  a.classList.toggle('off',!has);
+  if(has)a.href=getUrl('/levels/'+d.today.slice(0,7)+'/'+d.today+'.csv');else a.removeAttribute('href');
+  if(d.ready&&!histDone)loadRecent();
+},()=>wiping?1000:view==='records'?5000:15000);
+$('sdRetry').onclick=async function(){
+  this.disabled=true;this.textContent='Checking\u2026';txt('sdInfo','');
   try{
     const d=await (await fetch('/api/sd/retry',{method:'POST'})).json();
-    await sdRefresh();
-    r.textContent=d.ready?'Card found.':'No card found. Check it is pushed in fully and formatted FAT32 or exFAT.';
-  }catch(e){r.textContent='Could not reach the device.';}
-  b.disabled=false;b.textContent='Check now';
+    run('sd');
+    txt('sdInfo',d.ready?'Card found.':'No card found. Check that it is pushed in fully and formatted FAT32 or exFAT.');
+  }catch(e){txt('sdInfo','Could not reach the device.');}
+  this.disabled=false;this.textContent='Check now';
 };
-const getUrl=p=>'/api/sd/get?f='+encodeURIComponent(p);
-function fileRow(path,name,size,cls){
-  return '<div class="fr'+(cls?' '+cls:'')+'"><a href="'+getUrl(path)+'">'+name+'</a><span class="sz">'+fmtBytes(size)+'</span></div>';
-}
-async function browse(){
-  const box=$('sdFiles');
-  if(box.style.display!=='none'){box.style.display='none';return;}
-  box.style.display='';box.innerHTML='<div class="fr">loading…</div>';
-  try{
-    const d=await (await fetch('/api/sd/files')).json();
-    if(!d.ok){box.innerHTML='<div class="fr">no SD card</div>';return;}
-    let h='<div class="fh">Chimes (one file per month)</div>';
-    h+=d.chimes.length?d.chimes.slice().reverse().map(f=>fileRow('/chimes/'+f[0],f[0],f[1])).join('')
-                      :'<div class="fr">none yet</div>';
-    h+='<div class="fh">Chime events (one file per month)</div>';
-    h+=d.events.length?d.events.slice().reverse().map(f=>fileRow('/events/'+f[0],f[0],f[1])).join('')
-                      :'<div class="fr">none yet</div>';
-    h+='<div class="fh">Clock ticks (one file per month)</div>';
-    h+=(d.ticks||[]).length?d.ticks.slice().reverse().map(f=>fileRow('/ticks/'+f[0],f[0],f[1])).join('')
-                      :'<div class="fr">none yet</div>';
-    h+='<div class="fh">Recordings (one folder per day)</div><div id="recDays"><div class="fr">loading…</div></div>';
-    h+='<div class="fh">Sound levels (one file per day)</div>';
-    h+=d.levels.length?d.levels.slice().reverse().map(m=>
-        '<div class="fr"><button class="mo" data-m="'+m+'">▸ '+m+'</button></div><div id="m'+m+'"></div>').join('')
-      :'<div class="fr">none yet</div>';
-    h+='<div class="fh">System log</div>';
-    h+=d.system?fileRow('/system.csv','system.csv',d.system):'<div class="fr">none yet</div>';
-    box.innerHTML=h;
-    box.querySelectorAll('button.mo').forEach(b=>b.onclick=()=>openMonth(b));
-    loadRecDays();
-  }catch(e){box.innerHTML='<div class="fr">failed to list files</div>';}
-}
-async function openMonth(b){
-  const m=b.dataset.m, slot=$('m'+m);
-  if(slot.innerHTML){slot.innerHTML='';b.textContent='▸ '+m;return;}
-  b.textContent='▾ '+m;slot.innerHTML='<div class="fr sub2">loading…</div>';
-  try{
-    const d=await (await fetch('/api/sd/files?m='+m)).json();
-    slot.innerHTML=d.ok&&d.files.length?d.files.slice().reverse().map(f=>
-      fileRow('/levels/'+m+'/'+f[0],f[0],f[1],'sub2')).join(''):'<div class="fr sub2">empty</div>';
-  }catch(e){slot.innerHTML='<div class="fr sub2">failed</div>';}
-}
-$('sdBrowse').onclick=browse;
-async function loadRecDays(){
-  const box=$('recDays');
-  try{
-    const d=await (await fetch('/api/rec/list')).json();
-    const days=(d.items||[]).sort().reverse();
-    box.innerHTML=days.length?days.map(x=>'<div class="fr"><button class="mo" data-d="'+x+'">▸ '+x+
-      '</button></div><div id="d'+x+'"></div>').join(''):'<div class="fr">none yet</div>';
-    box.querySelectorAll('button[data-d]').forEach(b=>b.onclick=()=>openDay(b));
-  }catch(e){box.innerHTML='<div class="fr">failed to list recordings</div>';}
-}
-async function openDay(b){
-  const day=b.dataset.d, slot=$('d'+day);
-  if(slot.innerHTML){slot.innerHTML='';b.textContent='▸ '+day;return;}
-  b.textContent='▾ '+day;slot.innerHTML='<div class="fr sub2">loading…</div>';
-  try{
-    const d=await (await fetch('/api/rec/list?d='+day)).json();
-    const items=(d.items||[]).sort((x,y)=>x[0]<y[0]?1:-1);
-    slot.innerHTML=items.length?items.map(f=>{
-      const p='/recordings/'+day+'/'+f[0], secs=Math.max(0,(f[1]-512)/2/audioRate);
-      return '<div class="fr sub2"><button class="pl" data-rec="'+p+'" title="Play">▶</button>'+
-        '<a href="'+getUrl(p)+'&dl=1">'+f[0]+'</a><span class="sz">'+secs.toFixed(0)+' s · '+fmtBytes(f[1])+'</span></div>';
-    }).join(''):'<div class="fr sub2">empty</div>';
-    slot.querySelectorAll('button[data-rec]').forEach(x=>x.onclick=()=>play(x.dataset.rec));
-  }catch(e){slot.innerHTML='<div class="fr sub2">failed</div>';}
-}
-$('sdBench').onclick=async()=>{
-  const r=$('sdInfo'),b=$('sdBench');
-  b.disabled=true;
-  r.textContent='testing… (writes and reads 256 KB, a few seconds)';
+$('sdBench').onclick=async function(){
+  this.disabled=true;txt('sdInfo','Testing: writes and reads 256 KB, a few seconds\u2026');
   try{
     const d=await (await fetch('/api/sd/bench',{method:'POST'})).json();
-    if(!d.ok){r.textContent='speed test failed: '+d.msg;b.disabled=false;return;}
-    const verdict=d.writeKBs>=3*d.needKBs&&d.maxStallMs<300?'plenty for recording':
-                  d.writeKBs>=d.needKBs?'enough for recording, but tight':'TOO SLOW for recording';
-    r.textContent='write '+d.writeKBs+' KB/s · read '+d.readKBs+' KB/s · slowest write '+
-      d.maxStallMs+' ms — recording needs '+d.needKBs+' KB/s: '+verdict;
-  }catch(e){r.textContent='speed test failed';}
-  b.disabled=false;
+    if(!d.ok)txt('sdInfo','The speed test failed: '+d.msg);
+    else txt('sdInfo',(d.writeKBs>=3*d.needKBs&&d.maxStallMs<300?'Plenty fast for recording.':d.writeKBs>=d.needKBs?'Fast enough for recording, but only just.':'Too slow for recording.')+
+      ' Writes '+d.writeKBs+' KB/s, reads '+d.readKBs+' KB/s, slowest single write '+d.maxStallMs+' ms. Recording needs '+d.needKBs+' KB/s.');
+  }catch(e){txt('sdInfo','The speed test failed.');}
+  this.disabled=false;
 };
+function paintHealth(){
+  const box=(bad,i,v,h,t)=>'<a class="card'+(bad?' bad':'')+'" href="#'+v+'">'+ic(bad?'alert':i)+'<span><b>'+h+'</b><span>'+t+'</span></span></a>';
+  let h='';
+  if(pollFails>=3){put('health',box(1,'','device','No connection','The device isn\u2019t answering.'));return;}
+  if(sd)h+=sd.ready?box(0,'card','records','SD card is fine',sdSize(sd)+(sd.lastWrite?', saved '+ago(Math.max(0,sd.now-sd.lastWrite)):''))
+                   :box(1,'','records','SD card problem','Nothing is being saved. '+esc(sd.msg.charAt(0).toUpperCase()+sd.msg.slice(1))+'.');
+  if(mic){const ok=mic.status==='listening'||mic.status==='starting';
+    h+=box(!ok,'mic','sound',ok?'Microphone is fine':'Microphone: '+esc(mic.status),ok?'Room at '+mic.ambientDb.toFixed(0)+' dB':'See what to check');}
+  if(st)h+=st.timeValid?box(0,'net','device','WiFi and time are fine',st.rssi?'Signal '+netWord(st.rssi)+', internet time set':'Internet time set')
+                      :box(1,'','device','Waiting for internet time','Nothing is saved until the time is known.');
+  put('health',h);
+}
+
+// ---- files on the card ----
+const getUrl=p=>'/api/sd/get?f='+encodeURIComponent(p);
+const fileRow=(path,name,size)=>'<div class="row"><a class="link" href="'+esc(getUrl(path))+'">'+esc(name)+'</a><b class="note">'+fmtBytes(size)+'</b></div>';
+const group=(t,n,inner,attr)=>'<details'+(attr||'')+'><summary>'+t+'<span>'+n+'</span></summary><div class="in">'+(inner||'<p class="note">Loading\u2026</p>')+'</div></details>';
+const NONE='<p class="note" style="padding-bottom:12px">None yet</p>';
+$('filesGo').onclick=async function(){
+  this.disabled=true;$('files').innerHTML='<p class="note">Loading\u2026</p>';
+  try{
+    const d=await (await fetch('/api/sd/files')).json(); if(!d.ok)throw 0;
+    const g=(t,dir,l)=>group(t,plural(l.length,'file'),l.length?l.slice().reverse().map(f=>fileRow(dir+f[0],f[0],f[1])).join(''):NONE);
+    $('files').innerHTML=g('Strikes','/chimes/',d.chimes)+g('Chimes','/events/',d.events)+g('Clock ticks','/ticks/',d.ticks||[])+
+      group('Sound levels',plural(d.levels.length,'month'),d.levels.length?d.levels.slice().reverse().map(m=>group(esc(m),'','',' data-m="'+esc(m)+'"')).join(''):NONE)+
+      group('Recordings','one folder a day','',' data-days="1"')+
+      group('System log',d.system?'1 file':'none',d.system?fileRow('/system.csv','system.csv',d.system):NONE);
+    this.textContent='Refresh';
+  }catch(e){$('files').innerHTML='<p class="note">'+(sd&&!sd.ready?'There is no SD card.':'Could not list the files.')+'</p>';}
+  this.disabled=false;
+};
+// Folders are read when they are opened. (toggle doesn't bubble: capture it)
+$('files').addEventListener('toggle',async e=>{
+  const t=e.target,q=t.dataset; if(!t.open||q.done||!(q.m||q.days||q.d))return;
+  q.done=1;const box=t.querySelector('.in');
+  try{
+    if(q.m){
+      const d=await (await fetch('/api/sd/files?m='+q.m)).json();
+      box.innerHTML=d.ok&&d.files.length?d.files.slice().reverse().map(f=>fileRow('/levels/'+q.m+'/'+f[0],f[0],f[1])).join(''):NONE;
+    }else if(q.days){
+      const d=await (await fetch('/api/rec/list')).json(),l=(d.items||[]).sort().reverse();
+      box.innerHTML=l.length?l.map(x=>group(esc(x),'','',' data-d="'+esc(x)+'"')).join(''):NONE;
+    }else{
+      const d=await (await fetch('/api/rec/list?d='+q.d)).json(),l=(d.items||[]).sort((a,b)=>a[0]<b[0]?1:-1);
+      box.innerHTML=l.length?l.map(f=>{
+        const p='/recordings/'+q.d+'/'+f[0],s=Math.max(0,(f[1]-512)/2/audioRate);
+        return '<div class="row"><button class="ib" data-rec="'+esc(p)+'" aria-label="Play '+esc(f[0])+'">'+ic('play')+'</button><a class="link" style="margin-right:auto" href="'+esc(getUrl(p))+'&dl=1">'+esc(f[0])+'</a><b class="note">'+s.toFixed(0)+' s, '+fmtBytes(f[1])+'</b></div>';
+      }).join(''):NONE;
+    }
+  }catch(x){delete q.done;box.innerHTML='<p class="note">Could not read this folder. Close and open it to try again.</p>';}
+},true);
 
 // ===== XLSX export (no dependencies) =====
 // The device serves plain CSV; the browser turns it into a properly typed
@@ -1448,7 +1354,7 @@ function _xlsx(cols,rows,name){
   sd+='</row>';});
  const cx=cols.map((c,i)=>`<col min="${i+1}" max="${i+1}" width="${c.w||14}" customWidth="1"/>`).join('');
  const sheet=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0" tabSelected="1"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cx}</cols><sheetData>${sd}</sheetData><autoFilter ref="A1:${CN(cols.length-1)}${rows.length+1}"/></worksheet>`;
- const styles=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="5"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/><numFmt numFmtId="165" formatCode="hh:mm:ss.000"/><numFmt numFmtId="166" formatCode="0.000"/><numFmt numFmtId="167" formatCode="0.0000"/><numFmt numFmtId="168" formatCode="0.0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2E8D9"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="168" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+ const styles=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="5"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/><numFmt numFmtId="165" formatCode="hh:mm:ss.000"/><numFmt numFmtId="166" formatCode="0.000"/><numFmt numFmtId="167" formatCode="0.0000"/><numFmt numFmtId="168" formatCode="0.0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8ECFA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="168" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
  return _zip([
   {name:'[Content_Types].xml',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'},
   {name:'_rels/.rels',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
@@ -1474,7 +1380,7 @@ const XSPEC={
 
 function csvToXlsx(csv,sheetName,fname){
  const lines=csv.trim().split('\n');
- if(lines.length<2){alert('Log is empty - nothing to export.');return;}
+ if(lines.length<2){toast('The log is empty, so there is nothing to export','alert');return false;}
  const head=lines[0].split(',');
  const cols=head.map(h=>XSPEC[h]||{h:h,t:'text',w:14});
  const rows=lines.slice(1).filter(l=>l.length>2).map(l=>{
@@ -1496,263 +1402,257 @@ function csvToXlsx(csv,sheetName,fname){
  a.href=URL.createObjectURL(blob); a.download=fname;
  document.body.appendChild(a); a.click();
  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000);
+ return true;
 }
 function dlXlsx(kind){
- const info=$('sdInfo');
- const K={chimes:['/api/log','Chimes','chimes.xlsx'],events:['/api/events/log','Chime events','chime-events.xlsx'],
+ const K={chimes:['/api/log','Strikes','chimes.xlsx'],events:['/api/events/log','Chimes','chime-events.xlsx'],
           ticks:['/api/ticks/log','Clock rate','clock-rate.xlsx']}[kind];
- info.textContent='building workbook…';
+ toast('Reading the log\u2026','down',true);
  fetch(K[0]).then(r=>r.ok?r.text():Promise.reject()).then(t=>{
-   csvToXlsx(t,K[1],K[2]);
-   info.textContent='workbook downloaded';
- }).catch(()=>{info.textContent='export failed (is the SD card in?)';});
+   if(csvToXlsx(t,K[1],K[2]))toast('Workbook downloaded');
+ }).catch(()=>toast('Export failed. Is the SD card in?','alert'));
 }
 
-// ---- log viewer ----
-const MAXROWS=250;
-function renderLog(text){
-  const lines=text.trim().split('\n');
-  if(lines.length<2||lines[0].indexOf('date')!==0){
-    $('logWrap').style.display='none';
-    fetch('/api/logstat').then(r=>r.json()).then(d=>{
-      $('logInfo').textContent='empty — '+d.why;
-    }).catch(()=>{$('logInfo').textContent='log is empty';});
-    return;}
-  const head=lines[0].split(',');
-  let rows=lines.slice(1).filter(l=>l.length>2);
-  const total=rows.length;
-  rows=rows.slice(-MAXROWS).reverse();          // newest first
-  let html='<tr>'+head.map(h=>'<th>'+(XSPEC[h]?XSPEC[h].h:h)+'</th>').join('')+'</tr>';
-  for(const r of rows) html+='<tr>'+r.split(',').map(x=>'<td>'+x+'</td>').join('')+'</tr>';
-  $('logTable').innerHTML=html;
-  $('logWrap').style.display='';
-  $('logInfo').textContent=total+' rows this month and last'+(total>MAXROWS?' (showing newest '+MAXROWS+')':'');
-}
-function loadLog(){
-  $('logInfo').textContent='loading…';
-  fetch('/api/log?months=2').then(r=>r.text()).then(renderLog)
-    .catch(()=>{$('logInfo').textContent='failed';});
-}
-$('logLoad').onclick=loadLog;
+// ---- strike log viewer ----
+$('logLoad').onclick=async function(){
+  this.disabled=true;txt('logInfo','loading\u2026');
+  try{
+    // tail: only the end of each file, so months of strikes don't have to load
+    const L=(await (await fetch('/api/log?months=2&tail=16000')).text()).trim().split('\n'),H=L[0].split(',');
+    if(H[0]!=='date'||L.length<2){
+      txt('logInfo','');$('logTable').innerHTML='';
+      const d=await getJ('/api/logstat').catch(()=>({why:''}));
+      txt('logInfo','empty'+(d.why?': '+d.why:''));
+    }else{
+      const ix=k=>H.indexOf(k),rows=L.slice(1).filter(l=>l.length>2).slice(-250).reverse().map(l=>l.split(','));
+      const sh=v=>v===''||v==null||isNaN(+v)?'':sgn(+v,1)+' s';
+      $('logTable').innerHTML='<thead><tr><th>Date</th><th>Time</th><th>Strike</th><th>From the hour</th><th>Loudness</th><th>Pitch</th></tr></thead><tbody>'+
+        rows.map(c=>'<tr>'+[c[ix('date')],c[ix('time')],c[ix('strike')],sh(c[ix('sec_from_hour')]),
+          +c[ix('peak_db')]?(+c[ix('peak_db')]).toFixed(1)+' dB':'',+c[ix('pitch_hz')]>0?hzNote(+c[ix('pitch_hz')]):'']
+          .map(v=>'<td>'+esc(v==null?'':v)+'</td>').join('')+'</tr>').join('')+'</tbody>';
+      txt('logInfo','newest '+rows.length);
+    }
+    this.textContent='Refresh';
+  }catch(e){txt('logInfo','could not load it');}
+  this.disabled=false;
+};
 
-// ---- Chime events + recordings ----
-const player=$('player');
-let playingRec='', curRec='', pendingTest='', evOpen=null;   // curRec: last clip played
-const evMap=new Map();             // epoch ms -> event (since boot + loaded history)
+// ---- chimes (events) ----
+const evMap=new Map();             // epoch ms -> event (since boot + from the card)
 const evGone=new Set();            // epoch ms of events deleted from this page
-const recUrl=p=>getUrl(p);
-const pad2=n=>String(n).padStart(2,'0');
-function play(p){
-  if(!p)return;
-  playingRec=p;player.hidden=false;player.src=recUrl(p);player.play().catch(()=>{});
-  if(p!==curRec)$('learnClipSt').textContent='';
-  curRec=p;
-  $('nowPlay').hidden=false;
-  $('nowPlayT').textContent='Playing '+p.replace('/recordings/','').replace('/',' · ').replace('.wav','');
-  renderEvents();
+let evOpen=null, evShown=12, histDone=false, histAll=false, delWait=false;
+const evKey=e=>e.t*1000+(e.ms||0);
+const evList=()=>[...evMap.values()].sort((a,b)=>evKey(b)-evKey(a));
+function evRow(e,full){
+  const now=e===evOpen, d=new Date(evKey(e)), k=evKey(e), on=e.rec&&e.rec===curRec;
+  const info=[e.db>0?e.db.toFixed(0)+' dB':'',e.hz>0?hzNote(e.hz):'',full&&e.n>1?e.dur.toFixed(1)+' s':''].filter(Boolean).join(', ');
+  const btn=now?'<span class="live"><i class="dot"></i></span>'
+    :e.rec?'<button class="ib" data-rec="'+esc(e.rec)+'" aria-label="'+(on&&!player.paused?'Pause':'Play')+' the '+(e.t?hm(d):'')+' chime">'+ic(on&&!player.paused?'pause':'play')+'</button>'
+          :'<button class="ib" disabled aria-label="Not recorded" title="Not recorded">'+ic('play')+'</button>';
+  const tm=e.t?'<b>'+hm(d)+(full?'<small>:'+pad2(d.getSeconds())+'</small>':'')+'</b>':'<b>\u2014</b>';
+  const day=now?'now':!e.t?'no time':d.toDateString()===devNow().toDateString()?'today':d.toLocaleDateString(undefined,{day:'numeric',month:'short'});
+  let a='';
+  if(full&&!now){
+    if(e.rec)a+='<a class="ib" href="'+esc(getUrl(e.rec))+'&dl=1" aria-label="Download this recording" title="Download">'+ic('down')+'</a>';
+    // Events from before the time was known can't be found on the card.
+    if(e.t)a+='<button class="ib del" data-del="'+k+'" aria-label="Delete this chime" title="Delete">'+ic('bin')+'</button>';
+  }
+  return '<div class="ev'+(on?' on':'')+(e.gone?' gone':'')+'">'+btn+'<span>'+tm+(full&&!now&&e.t?'':'<small>'+day+'</small>')+'</span>'+
+    '<span class="m"><b>'+plural(e.n,'strike')+'</b>'+info+'</span><span class="a">'+a+'</span></div>';
 }
-$('learnClip').onclick=async()=>{
-  const b=$('learnClip'),st=$('learnClipSt');
+function renderEvents(){
+  const l=evList(), open=evOpen?[evOpen]:[];
+  put('latest',open.concat(l).slice(0,4).map(e=>evRow(e)).join('')||'<p class="note">None yet. They appear here as the clock strikes.</p>');
+  let day=null,h=open.map(e=>evRow(e,1)).join('');
+  const today=devNow().toDateString(), yest=new Date(devNow()-864e5).toDateString();
+  for(const e of l.slice(0,evShown)){
+    const s=e.t?new Date(evKey(e)).toDateString():'';
+    if(s!==day){h+=(day===null?'':'</div>')+'<h3 class="dayh">'+(!s?'Before the time was known':s===today?'Today':s===yest?'Yesterday':dayStr(new Date(evKey(e))))+'</h3><div>';day=s;}
+    h+=evRow(e,1);
+  }
+  put('list',day===null&&!h?'<p class="note">No chimes yet. They appear here as the clock strikes.</p>':h+(day===null?'':'</div>'));
+  $('more').hidden=histAll&&evShown>=l.length;
+
+  // the last 24 hours, one bar an hour. 5 minutes early still counts for the
+  // coming hour, so a clock that runs fast doesn't put two chimes in one bar.
+  const slot=ms=>Math.floor((ms-new Date(ms).getTimezoneOffset()*6e4+3e5)/36e5), end=slot(devNow().getTime());
+  const by=Array.from({length:24},()=>[]);
+  let nc=0,ns=0;
+  for(const e of l){if(!e.t)continue;const i=23-(end-slot(evKey(e)));if(i<0||i>23)continue;by[i].push(e);nc++;ns+=e.n;}
+  const top=Math.max(12,...by.map(b=>b.reduce((a,e)=>a+e.n,0))), hr=i=>((end-23+i)%24+24)%24;
+  put('day',by.map((b,i)=>{
+    const hh=pad2(hr(i))+':00'; if(!b.length)return '<button disabled aria-label="'+hh+', none heard"><i></i></button>';
+    const n=b.reduce((a,e)=>a+e.n,0), best=b.reduce((a,e)=>e.n>a.n||(!a.rec&&e.rec)?e:a);
+    const t=hh+', '+(b.length>1?b.length+' chimes, ':'')+plural(n,'strike');
+    return '<button data-rec="'+esc(best.rec||'')+'"'+(best.rec&&best.rec===curRec?' class="on"':'')+' title="'+t+'" aria-label="Play '+t+'"><i style="height:'+(n/top*100).toFixed(1)+'%"></i></button>';
+  }).join(''));
+  put('hrs',by.map((_,i)=>'<span>'+(hr(i)%6||i>21?'':pad2(hr(i))+':00')+'</span>').join(''));
+  txt('daySum',nc?plural(nc,'chime')+', '+plural(ns,'strike'):'none heard');
+  thrVerdict();
+}
+function addHistory(t){
+  const L=t.trim().split('\n'),H=L[0].split(','),ix=k=>H.indexOf(k);
+  if(ix('epoch_ms')<0)return;
+  for(const l of L.slice(1)){
+    const c=l.split(','),k=+c[ix('epoch_ms')];
+    if(!k||evGone.has(k)||evMap.has(k))continue;
+    evMap.set(k,{t:Math.floor(k/1000),ms:k%1000,n:+c[ix('strikes')]||0,dur:+c[ix('duration_s')]||0,
+      db:+c[ix('max_db')]||0,hz:+c[ix('pitch_hz')]||0,rec:(c[ix('recording')]||'').trim()});
+  }
+}
+// The device remembers the last 16 chimes since it started; the rest of the
+// last day comes from the end of the event log on the card.
+function loadRecent(){
+  histDone=true;
+  fetch('/api/events/log?months=2&tail=12000').then(r=>r.ok?r.text():Promise.reject())
+    .then(t=>{addHistory(t);renderEvents();paintTicks();}).catch(()=>{histDone=false;});
+}
+$('more').onclick=async function(){
+  evShown+=24;
+  if(!histAll&&evMap.size<evShown){
+    this.disabled=true;txt('evInfo','Loading this month and last\u2026');
+    try{
+      const r=await fetch('/api/events/log?months=2'); if(!r.ok)throw 0;
+      addHistory(await r.text());histAll=true;txt('evInfo','');
+    }catch(e){txt('evInfo','Could not load older chimes. Is the SD card in?');}
+    this.disabled=false;
+  }
+  renderEvents();
+};
+job('ev',async()=>{
+  if(document.hidden&&!delWait)return;
+  const d=await getJ('/api/events',8000);
+  evOpen=d.open;
+  for(const e of d.list) if(!evGone.has(evKey(e))) evMap.set(evKey(e),e);
+  renderEvents();
+  if(delWait&&!d.del){delWait=false;txt('evInfo',d.delMsg||'Deleted.');}
+  const r=await getJ('/api/rec');
+  recActive=!!r.active;
+  txt('recMsg',recActive?'Recording '+r.path.split('/').pop()+', '+r.seconds.toFixed(0)+' s':
+    (r.enabled?r.msg.charAt(0).toUpperCase()+r.msg.slice(1):'Recording is off')+(r.clips?'. '+plural(r.clips,'clip')+' since start-up':'')+
+    (r.lostMs?'. '+r.lostMs+' ms of audio skipped (is the card too slow?)':'')+'.');
+  if(pendingTest&&!recActive){play(pendingTest);testDone();}
+},()=>recActive||evOpen||delWait?1500:view==='chimes'?5000:10000);
+let recActive=false, pendingTest='';
+
+function delEvent(k,btn){
+  const e=evMap.get(k); if(!e) return;
+  ask('Delete the '+hm(new Date(k))+' chime?',dayStr(new Date(k))+', '+plural(e.n,'strike')+'. Its lines in the logs'+(e.rec?' and its recording':'')+
+    ' are deleted from the SD card, and the strike count goes down. This can\u2019t be undone.','Delete',async()=>{
+    const fail=m=>{e.gone=false;txt('evInfo',m);renderEvents();};
+    e.gone=true;txt('evInfo','Deleting\u2026');renderEvents();
+    try{
+      const j=await (await fetch('/api/events/delete?t='+e.t+'&ms='+(e.ms||0),{method:'POST'})).json();
+      if(!j.ok){fail('Not deleted: '+j.msg+'.');return;}
+      evMap.delete(k);evGone.add(k);         // a poll already on its way mustn't bring it back
+      if(e.rec&&e.rec===curRec)closePlayer();
+      renderEvents();
+      if(j.card){delWait=true;txt('evInfo','Deleting from the SD card\u2026');setTimeout(()=>run('ev'),700);}
+      else txt('evInfo','Removed from the list. There is no SD card, so nothing on a card was changed.');
+    }catch(x){fail('Could not reach the device.');}
+  });
+}
+const testBtn=$('recTest');
+function testDone(msg){pendingTest='';testBtn.disabled=false;txt('recTestT','Record 10 s test');txt('evInfo',msg||'');}
+testBtn.onclick=()=>{
+  testBtn.disabled=true;
+  fetch('/api/rec/test',{method:'POST'}).then(r=>r.json()).then(j=>{
+    if(!j.ok){testDone('Could not record: '+j.err+'.');return;}
+    pendingTest=j.path;txt('recTestT','Recording\u2026');txt('evInfo','It plays here when it is done.');
+    setTimeout(()=>{if(pendingTest===j.path)testDone('The test clip did not finish. See the recording status above.');},75000);
+    recActive=true;run('ev');
+  }).catch(()=>testDone('Could not record.'));
+};
+
+// ---- player ----
+const player=$('player');
+let curRec='', seeking=false;
+const mmss=s=>Math.floor(s/60)+':'+pad2(Math.floor(s%60));
+function play(p){
+  if(!p){toast('This chime was not recorded','alert');return;}
+  if(p===curRec){player.paused?player.play().catch(playFail):player.pause();return;}
+  curRec=p;player.src=getUrl(p);player.play().catch(playFail);
+  txt('dSt','');$('dSeek').value=0;$('dock').hidden=false;
+  playerTitle();renderEvents();
+}
+function playFail(e){if(e&&e.name==='AbortError')return;toast('Could not play this recording','alert');}
+function playerTitle(){
+  const m=curRec.match(/(\d{4})-(\d\d)-(\d\d)\/(\d\d)-(\d\d)-(\d\d)(_test)?/), dur=player.duration;
+  txt('dT',m?(m[7]?'Test, ':'')+new Date(+m[1],m[2]-1,+m[3]).toLocaleDateString(undefined,{day:'numeric',month:'short'})+', '+m[4]+':'+m[5]:curRec.split('/').pop());
+  txt('dTm',dur>0&&isFinite(dur)?mmss(player.currentTime)+' / '+mmss(dur):'');
+}
+function closePlayer(){player.pause();player.removeAttribute('src');curRec='';$('dock').hidden=true;}
+$('dClose').onclick=()=>{closePlayer();renderEvents();};
+$('dPlay').onclick=()=>play(curRec);
+player.onplay=player.onpause=player.onended=()=>{
   if(!curRec)return;
-  b.disabled=true;st.textContent='Finding the first strike…';
+  put('dPlay',ic(player.paused?'play':'pause'));$('dPlay').setAttribute('aria-label',player.paused?'Play':'Pause');renderEvents();
+};
+player.ontimeupdate=()=>{if(curRec&&!seeking&&player.duration>0)$('dSeek').value=player.currentTime/player.duration;playerTitle();};
+$('dSeek').oninput=function(){seeking=true;};
+$('dSeek').onchange=function(){seeking=false;if(player.duration>0)player.currentTime=this.value*player.duration;};
+$('dLearn').onclick=async function(){
+  if(!curRec)return;
+  this.disabled=true;txt('dSt','Finding the first strike\u2026');
   try{
     const j=await (await fetch('/api/learn/clip?f='+encodeURIComponent(curRec),{method:'POST'})).json();
-    if(!j.ok){st.textContent='Could not learn: '+j.msg+'.';}
+    if(!j.ok)txt('dSt','Could not learn it: '+j.msg+'.');
     else{
-      learned=[j.f1,j.f2];
-      const hz='learned: '+j.f1.toFixed(0)+' Hz'+(j.f2>0?' + '+j.f2.toFixed(0)+' Hz':'');
-      learnSt.textContent=hz;
-      st.textContent='Chime '+hz+' (first strike at '+j.at.toFixed(2)+' s).'+
-        (toneEn.value==='1'?' The tone filter uses it now.':' Turn on the Tone filter in Detection tuning to use it.');
+      learned=[j.f1,j.f2];showLearned();
+      txt('dSt','Learned '+hzTxt(j.f1,j.f2)+' from the strike at '+j.at.toFixed(2)+' s.'+
+        (tone.checked?' It is in use now.':' Turn on \u201cOnly this clock\u2019s pitch\u201d under Chimes to use it.'));
     }
-  }catch(e){st.textContent='Could not reach the device.';}
-  b.disabled=false;
+  }catch(e){txt('dSt','Could not reach the device.');}
+  this.disabled=false;
 };
-player.onended=()=>{playingRec='';renderEvents();};
-function evRow(e,now){
-  const d=new Date(e.t*1000+(e.ms||0));
-  const day=e.t?(new Date().toDateString()===d.toDateString()?'today':
-    d.toLocaleDateString(undefined,{month:'short',day:'numeric'})):'no time';
-  const tm=e.t?pad2(d.getHours())+':'+pad2(d.getMinutes())+':'+pad2(d.getSeconds()):'--:--:--';
-  const m=[e.db>0?e.db.toFixed(0)+' dB':'',e.hz>0?Math.round(e.hz)+' Hz '+noteOf(e.hz):'',
-           e.n>1?e.dur.toFixed(1)+' s':''].filter(Boolean).join(' · ');
-  let act;
-  if(now) act='<span class="na">'+(e.rec?'recording…':'')+'</span>';
-  else if(e.rec) act='<button data-rec="'+e.rec+'" title="Play" aria-label="Play recording">▶</button>'+
-    '<a href="'+recUrl(e.rec)+'&dl=1" title="Download WAV" aria-label="Download recording">⤓</a>';
-  else act='<span class="na">no clip</span>';
-  // Events from before NTP time have no timestamp to find them by on the card.
-  if(!now&&e.t) act+='<button class="del" data-del="'+(e.t*1000+(e.ms||0))+'" title="Delete event" aria-label="Delete this event">✕</button>';
-  return '<div class="ev'+(now?' now':'')+(e.rec&&e.rec===playingRec?' playing':'')+'">'+
-    '<div class="evt">'+tm+'<small>'+(now?'in progress':day)+'</small></div>'+
-    '<div class="evn">'+e.n+'<small>'+(e.n===1?'strike':'strikes')+'</small></div>'+
-    '<div class="evm">'+m+'</div><div class="eva">'+act+'</div></div>';
-}
-let evHtml='';
-function renderEvents(){
-  const list=[...evMap.values()].sort((a,b)=>(b.t*1000+b.ms)-(a.t*1000+a.ms)).slice(0,200);
-  const box=$('evList');
-  const h=(evOpen?evRow(evOpen,true):'')+list.map(e=>evRow(e,false)).join('')||
-    '<div class="evempty">No chime events since the device started. They appear here as the clock strikes; &ldquo;Load history&rdquo; shows earlier ones.</div>';
-  if(h===evHtml)return;
-  evHtml=h;box.innerHTML=h;
-  box.querySelectorAll('button[data-rec]').forEach(b=>b.onclick=()=>play(b.dataset.rec));
-  box.querySelectorAll('button[data-del]').forEach(b=>b.onclick=()=>delEvent(+b.dataset.del,b));
-}
-// ---- Delete one event ----
-let delWait=false;                 // deletes still running on the SD card
-async function delEvent(key,btn){
-  const e=evMap.get(key),info=$('evInfo');
-  if(!e)return;
-  const when=new Date(key).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
-  if(!confirm('Delete this chime event?\n\n'+when+' · '+e.n+(e.n===1?' strike':' strikes')+'\n\n'+
-    'Its strikes in the chime log, its row in the event log'+(e.rec?' and its recording':'')+
-    ' are deleted from the SD card, and the strike count goes down. This cannot be undone.'))return;
-  btn.disabled=true;btn.closest('.ev').classList.add('gone');
-  info.textContent='Deleting…';
-  try{
-    const j=await (await fetch('/api/events/delete?t='+e.t+'&ms='+(e.ms||0),{method:'POST'})).json();
-    if(!j.ok){info.textContent='Not deleted: '+j.msg+'.';evHtml='';renderEvents();return;}
-    evMap.delete(key);evGone.add(key);   // a poll already on its way mustn't bring it back
-    if(e.rec&&e.rec===curRec){
-      player.pause();player.removeAttribute('src');player.hidden=true;
-      $('nowPlay').hidden=true;playingRec='';curRec='';
-    }
-    renderEvents();
-    if(j.card){delWait=true;info.textContent='Deleting from the SD card…';clearTimeout(evTimer);evTimer=setTimeout(pollEvents,700);}
-    else info.textContent='Removed from the list. There is no SD card, so nothing on a card was changed.';
-  }catch(x){info.textContent='Could not reach the device.';evHtml='';renderEvents();}
-}
-let evBusy=false, evTimer=0;
-async function pollEvents(){
-  if(evBusy)return;
-  evBusy=true;clearTimeout(evTimer);
-  let active=false;
-  try{
-    const d=await (await fetch('/api/events')).json();
-    evOpen=d.open;
-    for(const e of d.list) if(!evGone.has(e.t*1000+e.ms)) evMap.set(e.t*1000+e.ms,e);
-    renderEvents();
-    if(delWait&&!d.del){delWait=false;$('evInfo').textContent=d.delMsg||'Deleted.';}
-    const r=await (await fetch('/api/rec')).json();
-    active=!!r.active;
-    $('recDot').className='recdot'+(active?' on':'');
-    const msg=r.msg.charAt(0).toUpperCase()+r.msg.slice(1);
-    $('recMsg').textContent=active?'Recording '+r.path.split('/').pop()+' · '+r.seconds.toFixed(0)+' s':
-      msg+(r.clips?' · '+r.clips+' clip'+(r.clips>1?'s':'')+' since boot':'')+
-      (r.lostMs?' · '+r.lostMs+' ms of audio skipped (card too slow?)':'');
-    if(pendingTest&&!active){play(pendingTest);testDone();}
-  }catch(e){}
-  evBusy=false;
-  evTimer=setTimeout(pollEvents,active||evOpen||delWait?1500:5000);
-}
-pollEvents();
-const recTestBtn=$('recTest');
-function testDone(msg){
-  pendingTest='';recTestBtn.disabled=false;recTestBtn.textContent='Record 10 s test clip';
-  $('evInfo').textContent=msg||'';
-}
-recTestBtn.onclick=()=>{
-  recTestBtn.disabled=true;
-  fetch('/api/rec/test',{method:'POST'}).then(r=>r.json()).then(j=>{
-    if(!j.ok){testDone('could not record: '+j.err);return;}
-    pendingTest=j.path;recTestBtn.textContent='Recording…';
-    $('evInfo').textContent='it plays here when done';
-    setTimeout(()=>{if(pendingTest===j.path)testDone('the test clip did not finish — see the recording status above');},75000);
-    pollEvents();
-  }).catch(()=>testDone('could not record'));
-};
-$('evHist').onclick=()=>{
-  $('evInfo').textContent='loading…';
-  fetch('/api/events/log?months=2').then(r=>r.ok?r.text():Promise.reject()).then(t=>{
-    const L=t.trim().split('\n'), H=L[0].split(','), ix=k=>H.indexOf(k);
-    let n=0;
-    for(const l of L.slice(1)){
-      const c=l.split(','), ems=+c[ix('epoch_ms')];
-      if(!ems||evGone.has(ems))continue;
-      evMap.set(ems,{t:Math.floor(ems/1000),ms:ems%1000,n:+c[ix('strikes')],dur:+c[ix('duration_s')],
-        db:+c[ix('max_db')],hz:+c[ix('pitch_hz')]||0,rec:(c[ix('recording')]||'').trim()});
-      n++;
-    }
-    renderEvents();
-    $('evInfo').textContent=n+' events this month and last';
-  }).catch(()=>{$('evInfo').textContent='no event history yet (is the SD card in?)';});
-};
-function recCfg(){
-  postCfg('recEnabled='+$('recEn').value+'&eventGapSec='+$('evGap').value+'&recMaxSec='+$('recMax').value)
-    .then(j=>{
-      $('evInfo').textContent=j.ok?'recording settings saved ✓':'could not save the settings';
-      if(j.ok){pollEvents();setTimeout(()=>{if($('evInfo').textContent.indexOf('saved')>0)$('evInfo').textContent='';},2500);}
-    }).catch(()=>{$('evInfo').textContent='could not save the settings';});
-}
-$('recEn').onchange=recCfg;$('evGap').onchange=recCfg;$('recMax').onchange=recCfg;
 
-// ---- Spectrum + spectrogram ----
-const sc=$('spec'),sx=sc.getContext('2d'),wf=$('wf'),wx=wf.getContext('2d');
-const F_LO=50, DB_LO=0, DB_HI=100;
-let specOn=false, specTimer=0, specStop=0, specSr=10000, specGen=0;
-let HEAT=null;
-function hexRgb(h){h=h.replace('#','');return [0,2,4].map(i=>parseInt(h.substr(i,2),16));}
-function heat(v){                   // 0..1 along the theme's heat ramp
-  if(!HEAT)HEAT=[0,1,2,3].map(i=>hexRgb(CV('--heat'+i)));
+// ---- spectrum + spectrogram ----
+const F_LO=50, DB_HI=100, SPEC_BARS=96;
+let specTimer=0, specStop=0, specGen=0;
+const hexRgb=h=>[1,3,5].map(i=>parseInt(h.substr(i,2),16));
+function heat(v){                   // 0..1: plot background -> steel -> ink
+  if(!HEAT){const a=hexRgb(C.sunk),b=hexRgb(C.steel);HEAT=[a,a.map((k,i)=>k+(b[i]-k)*.45),b,hexRgb(C.ink)];}
   v=Math.max(0,Math.min(1,v))*3;
   const i=Math.min(2,Math.floor(v)),t=v-i,a=HEAT[i],b=HEAT[i+1];
   return [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
 }
-function fitSpec(c){
-  const dpr=window.devicePixelRatio||1,w=Math.round((c.clientWidth||400)*dpr),h=Math.round(150*dpr);
-  if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
-}
-const fFrac=f=>Math.log(f/F_LO)/Math.log((specSr/2)/F_LO);
 function drawSpec(d){
-  fitSpec(sc);fitSpec(wf);
-  const W=sc.width,H=sc.height,dpr=window.devicePixelRatio||1,binHz=d.sr/d.n;
-  sx.clearRect(0,0,W,H);
-  sx.lineWidth=1;sx.strokeStyle=CV('--grid');sx.fillStyle=CV('--axis');sx.font=(10*dpr)+'px monospace';
-  for(const f of [100,200,500,1000,2000,5000]){
-    if(f>=specSr/2)continue;
-    const x=fFrac(f)*W;sx.beginPath();sx.moveTo(x,0);sx.lineTo(x,H);sx.stroke();
-    sx.fillText(f>=1000?(f/1000)+'k':String(f),x+3*dpr,H-4*dpr);
+  const [x,w,h]=fit($('spec')); if(!w) return;
+  const hi=d.sr/2, binHz=d.sr/d.n, fx=f=>Math.log(f/F_LO)/Math.log(hi/F_LO)*w, base=h-22, bw=w/SPEC_BARS;
+  x.clearRect(0,0,w,h);
+  x.strokeStyle=C.line;x.lineWidth=1;const Y=v=>base-Math.max(0,Math.min(1,v/DB_HI))*(base-8);
+  for(let v=20;v<DB_HI;v+=20){x.beginPath();x.moveTo(0,Y(v));x.lineTo(w,Y(v));x.stroke();}
+  x.fillStyle=C.steel;
+  for(let i=0;i<SPEC_BARS;i++){          // each bar: the loudest bin it covers
+    const a=Math.max(1,Math.floor(F_LO*Math.pow(hi/F_LO,i/SPEC_BARS)/binHz)), b=Math.min(d.db.length-1,Math.ceil(F_LO*Math.pow(hi/F_LO,(i+1)/SPEC_BARS)/binHz));
+    let m=0;for(let k=a;k<=b;k++)if(d.db[k]>m)m=d.db[k];
+    x.fillRect(i*bw+.5,Y(m),Math.max(1,bw-1.5),base-Y(m));
   }
-  for(let db=20;db<DB_HI;db+=20){
-    const y=H-(db-DB_LO)/(DB_HI-DB_LO)*H;
-    sx.beginPath();sx.moveTo(0,y);sx.lineTo(W,y);sx.stroke();sx.fillText(db+' dB',4*dpr,y-3*dpr);
-  }
-  sx.strokeStyle=CV('--thresh');sx.setLineDash([5*dpr,4*dpr]);
-  for(const f of learned) if(f>0){const x=fFrac(f)*W;sx.beginPath();sx.moveTo(x,0);sx.lineTo(x,H);sx.stroke();}
-  sx.setLineDash([]);
-  sx.strokeStyle=CV('--trace');sx.lineWidth=1.5*dpr;sx.lineJoin='round';
-  sx.shadowColor=CV('--traceglow');sx.shadowBlur=6*dpr;
-  sx.beginPath();let started=false;
-  for(let k=1;k<d.db.length;k++){
-    const f=k*binHz;if(f<F_LO)continue;
-    const x=fFrac(f)*W,y=H-Math.max(0,Math.min(1,(d.db[k]-DB_LO)/(DB_HI-DB_LO)))*H;
-    started?sx.lineTo(x,y):(sx.moveTo(x,y),started=true);
-  }
-  sx.stroke();sx.shadowBlur=0;
+  x.strokeStyle=C.bad;x.setLineDash([5,4]);
+  for(const f of learned) if(f>F_LO&&f<hi){x.beginPath();x.moveTo(fx(f),0);x.lineTo(fx(f),base);x.stroke();}
+  x.setLineDash([]);
+  x.fillStyle=C.bad;let lx=-99;for(const f of learned) if(f>F_LO&&f<hi){const X=Math.min(fx(f)+5,w-26);if(X-lx>30){label(x,noteOf(f),X,14);lx=X;}}
+  x.fillStyle=C.dim;
+  for(const v of [40,80])label(x,v+' dB',6,Y(v)-4);
+  x.textAlign='center';for(const f of [100,200,500,1000,2000]) if(f<hi)x.fillText(f>=1000?f/1000+' kHz':f+' Hz',fx(f),h-6);x.textAlign='start';
   // Spectrogram: scroll left, paint the new column at the right edge.
-  const cw=Math.max(1,Math.round(2*dpr)),WH=wf.height,WW=wf.width;
-  wx.drawImage(wf,-cw,0);
-  const img=wx.createImageData(cw,WH),hi=specSr/2;
-  for(let y=0;y<WH;y++){
-    const f=F_LO*Math.pow(hi/F_LO,(WH-1-y)/(WH-1));
-    const k=Math.min(d.db.length-1,Math.max(1,Math.round(f/binHz)));
-    const c=heat((d.db[k]-10)/70);
-    for(let x=0;x<cw;x++){const o=(y*cw+x)*4;img.data[o]=c[0];img.data[o+1]=c[1];img.data[o+2]=c[2];img.data[o+3]=255;}
+  const c=$('wf');fit(c);const g=c._x,W=c.width,H=c.height,cw=Math.max(2,Math.round(W/160));
+  g.setTransform(1,0,0,1,0,0);
+  if(wfClear||c._new){g.fillStyle=C.sunk;g.fillRect(0,0,W,H);wfClear=c._new=false;}
+  g.drawImage(c,-cw,0);
+  const img=g.createImageData(cw,H);
+  for(let y=0;y<H;y++){
+    const f=F_LO*Math.pow(hi/F_LO,(H-1-y)/(H-1)), k=Math.min(d.db.length-1,Math.max(1,Math.round(f/binHz))), q=heat((d.db[k]-12)/70);
+    for(let i=0;i<cw;i++){const o=(y*cw+i)*4;img.data[o]=q[0];img.data[o+1]=q[1];img.data[o+2]=q[2];img.data[o+3]=255;}
   }
-  wx.putImageData(img,WW-cw,0);
+  g.putImageData(img,W-cw,0);
 }
-// Placeholder text until the first spectrum arrives.
-function specIdle(){
-  fitSpec(sc);fitSpec(wf);
-  const dpr=window.devicePixelRatio||1;
-  [[sx,sc,'Press Listen to see what the microphone hears'],[wx,wf,'Spectrogram · low notes at the bottom']].forEach(([x,c,t])=>{
-    x.clearRect(0,0,c.width,c.height);
-    x.fillStyle=CV('--axis');x.font=(12*dpr)+'px '+CV('--body');x.textAlign='center';
-    x.fillText(t,c.width/2,c.height/2+4*dpr);x.textAlign='start';
-  });
+function specIdle(){                // placeholder until the first spectrum
+  for(const [id,t] of [['spec','Press Listen to see what the microphone hears'],['wf','']]){
+    const [x,w,h]=fit($(id));x.clearRect(0,0,w,h);x.fillStyle=C.dim;x.textAlign='center';x.fillText(t,w/2,h/2);x.textAlign='start';
+  }
+  wfClear=true;
 }
-specIdle();
 // `gen` ties a polling loop to one press of Listen: Stop + Listen while a
 // request is in flight must not leave two loops running.
 async function specPoll(gen){
@@ -1760,98 +1660,70 @@ async function specPoll(gen){
   if(Date.now()>specStop){specToggle(false);return;}
   if(!document.hidden){
     try{
-      const d=await (await fetch('/api/spectrum')).json();
+      const d=await getJ('/api/spectrum');
       if(d.ok&&gen===specGen){
-        specSr=d.sr;drawSpec(d);
-        $('specPk').textContent=d.peakHz>0?'peak '+d.peakHz.toFixed(1)+' Hz '+noteOf(d.peakHz)+' · '+d.peakDb.toFixed(0)+' dB':'—';
+        drawSpec(d);
+        txt('specPk',d.peakHz>0?'Strongest: '+hzNote(d.peakHz)+', '+d.peakDb.toFixed(0)+' dB':'No clear note right now');
       }
     }catch(e){}
   }
   if(specOn&&gen===specGen)specTimer=setTimeout(()=>specPoll(gen),document.hidden?1000:250);
 }
 function specToggle(on){
+  if(on===specOn&&on)return;
   specOn=on;specGen++;clearTimeout(specTimer);
-  $('specGo').textContent=on?'Stop':'Listen';
+  $('specGo').innerHTML=ic(on?'stop':'play')+(on?'Stop':'Listen');
   if(on){specStop=Date.now()+600000;specPoll(specGen);}
-  else{const pk=$('specPk');if(pk.textContent!=='—'&&!/stopped\)$/.test(pk.textContent))pk.textContent+=' (stopped)';}
 }
 $('specGo').onclick=()=>specToggle(!specOn);
 
-// ---- Help mode: hover (desktop) or tap (mobile) reveals explanations ----
-(function(){
-  const tip=document.createElement('div'); tip.className='tip'; document.body.appendChild(tip);
-  let helpOn=false;
-  function parse(raw){
-    // format: "tt:Title|Body text"
-    let title='', body=raw;
-    if(raw.indexOf('tt:')===0){ const bar=raw.indexOf('|');
-      title=raw.slice(3,bar); body=raw.slice(bar+1); }
-    return {title,body};
-  }
-  function showTip(el,x,y){
-    const p=parse(el.getAttribute('data-help'));
-    tip.innerHTML=(p.title?'<span class="tt">'+p.title+'</span>':'')+p.body;
-    tip.classList.add('show');
-    const r=tip.getBoundingClientRect();
-    let nx=x+14, ny=y+14;
-    if(nx+r.width>innerWidth-8) nx=innerWidth-r.width-8;
-    if(ny+r.height>innerHeight-8) ny=y-r.height-14;
-    tip.style.left=nx+'px'; tip.style.top=ny+'px';
-  }
-  function hideTip(){ tip.classList.remove('show'); }
-  document.addEventListener('mousemove',e=>{
-    if(!helpOn){return;}
-    const el=e.target.closest('[data-help]');
-    if(el) showTip(el,e.clientX,e.clientY); else hideTip();
-  });
-  document.addEventListener('click',e=>{
-    if(!helpOn) return;
-    const el=e.target.closest('[data-help]');
-    if(el){ e.preventDefault(); e.stopPropagation();
-      const r=el.getBoundingClientRect(); showTip(el,r.left,r.bottom);
-      setTimeout(hideTip,4000);
-    } else hideTip();
-  },true);
-  const btn=$('helpToggle');
-  btn.onclick=()=>{ helpOn=!helpOn; btn.classList.toggle('on',helpOn);
-    document.body.classList.toggle('help',helpOn);
-    btn.textContent=helpOn?'✓ Help':'? Help';
-    if(!helpOn) hideTip();
-  };
-})();
-
-// ---- Delete all data ----
+// ---- start over ----
 function clearLocalData(){
-  evMap.clear();evOpen=null;renderEvents();
-  player.pause();player.removeAttribute('src');player.hidden=true;
-  $('nowPlay').hidden=true;playingRec='';curRec='';
-  $('logWrap').style.display='none';$('logTable').innerHTML='';$('logInfo').textContent='';
-  $('sdFiles').style.display='none';
+  evMap.clear();evOpen=null;histDone=histAll=true;closePlayer();renderEvents();
+  $('logTable').innerHTML='';txt('logInfo','');$('files').innerHTML='';
 }
-$('wipe').onclick=async()=>{
-  if(!confirm('Delete all data?\n\nThis permanently deletes every chime log, event, sound-level file, '+
-    'the system log and all recordings on the SD card, and resets the strike count and the events list.\n\n'+
-    'Settings, WiFi and the learned chime are kept. This cannot be undone.'))return;
-  const b=$('wipe'),r=$('devInfo');
-  b.disabled=true;r.textContent='Deleting…';
+$('wipe').onclick=()=>ask('Delete all data?','Every strike log, chime, sound-level file, clock-tick log, the system log and all recordings on the SD card are deleted for good, and the strike count starts again. Settings, WiFi and the learned pitch stay. This can\u2019t be undone.','Delete all',async()=>{
+  const b=$('wipe');b.disabled=true;txt('devInfo','Deleting\u2026');
   try{
     const j=await (await fetch('/api/data/clear',{method:'POST'})).json();
-    if(!j.ok){r.textContent='Nothing deleted: '+j.msg+'.';b.disabled=false;return;}
+    if(!j.ok){txt('devInfo','Nothing deleted: '+j.msg+'.');b.disabled=false;return;}
     clearLocalData();
-    if(!j.card){r.textContent='Strike count and events cleared. There is no SD card, so there was nothing on a card to delete.';b.disabled=false;return;}
-    wiping=true;sdRefresh();
-  }catch(e){r.textContent='Could not reach the device.';b.disabled=false;}
-};
-
-$('reset').onclick=()=>{
-  if(!confirm('Forget WiFi and return to setup mode?'))return;
+    if(!j.card){txt('devInfo','Strike count and chimes cleared. There is no SD card, so nothing on a card was deleted.');b.disabled=false;return;}
+    wiping=true;run('sd');
+  }catch(e){txt('devInfo','Could not reach the device.');b.disabled=false;}
+});
+$('reset').onclick=()=>ask('Forget the WiFi?','The device restarts and opens its own network, Clockerator-Setup. Logs and recordings stay.','Forget',()=>{
   fetch('/api/reset',{method:'POST'}).then(()=>{
-    document.body.innerHTML='<div class="wrap" style="padding-top:40px">'+
-      '<h1>Resetting…</h1>'+
-      '<p>The device is rebooting into setup mode. Join the <b>Clockerator-Setup</b> WiFi network and open 192.168.4.1.</p></div>';
-  });
-};
-poll();
+    document.body.innerHTML='<div class="card" style="max-width:520px;margin:40px auto"><div class="hd"><h2>Restarting</h2></div><p>Join the <b>Clockerator-Setup</b> WiFi network, then open 192.168.4.1.</p></div>';
+  }).catch(()=>toast('Could not reach the device','alert'));
+});
+
+// ---- clicks, help and navigation ----
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-rec],[data-del],[data-x]'); if(!b)return;
+  if(b.dataset.del)delEvent(+b.dataset.del,b);
+  else if(b.dataset.x)dlXlsx(b.dataset.x);
+  else play(b.dataset.rec);
+});
+$('help').onclick=function(){this.setAttribute('aria-pressed',document.body.classList.toggle('help'));};
+function go(){
+  const v=location.hash.slice(1),s=all('.view'),was=view;
+  view=s.some(e=>e.dataset.v===v)?v:'overview';
+  s.forEach(e=>e.hidden=e.dataset.v!==view);
+  all('.rail a').forEach(a=>a.hash==='#'+view?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+  $('title').textContent=view[0].toUpperCase()+view.slice(1);
+  if(view==='sound'){if(!specOn){specIdle();specToggle(true);}}else if(was==='sound'||specOn)specToggle(false);
+  if(view==='device')devTime();
+  if(view==='timing')drawBeats();
+}
+addEventListener('hashchange',()=>{go();scrollTo(0,0);poll();run('tick');run('mic');run('sd');});
+addEventListener('resize',()=>{drawBeats();});
+
+$('look').value=setLook();
+$('dvAddr').textContent=location.host;
+detChanged();renderEvents();go();clockTick();poll();
+run('ev');run('tick');run('sd');run('mic');
+requestAnimationFrame(frame);
 </script>
 </body></html>
 )HTML";

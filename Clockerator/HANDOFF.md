@@ -23,11 +23,13 @@ microphone (INMP441) and:
   strike) and plays it back on the dashboard;
 - shows a **live spectrum and scrolling spectrogram**;
 - logs the room's sound level every second, plus a system log;
-- follows the escapement's **ticks** (3.4.0, Clock panel): the clock's rate in
+- follows the escapement's **ticks** (3.4.0, Timing view): the clock's rate in
   s/day (last 10 min and up to 24 h), tick/tock evenness (beat), and when it
   stops or starts; one row a minute in `/ticks`;
-- serves a web dashboard (live plot, tuning, events + player, spectrum,
-  microphone health, SD card status + speed test + file browser, Excel export).
+- serves a web dashboard in six views (Overview, Chimes, Timing, Sound,
+  Records, Device; redesigned in 3.5.0): verdict on the clock, live plot,
+  chimes + player, tuning, spectrum, microphone health, SD card status +
+  speed test + file browser, Excel export.
 
 ### Why these features need the real microphone
 
@@ -80,7 +82,7 @@ flash and 28 bytes per open file, but reject those cards.
 
 **Wiring confirmed:** the mic's SCK was first soldered to D8; the board now
 runs and the user reports it working well (2026-11-24), so it is on D7. If
-the Microphone panel ever says "no data", check that first.
+the Sound view ever says "No data", check that first.
 
 ---
 
@@ -98,7 +100,7 @@ the Microphone panel ever says "no data", check that first.
   (3.3.1, 160 MHz).
 - **Upload:** USB, or `http://clockerator.local/update` with a `.bin` from
   Sketch → Export Compiled Binary, or IDE OTA (network port `clockerator`).
-  Both ask for the **update password** once one is set (Device panel; user
+  Both ask for the **update password** once one is set (Device view; user
   `admin` for `/update`).
 - **After flashing any UI change, hard-refresh the browser (Ctrl+Shift+R).**
 
@@ -116,24 +118,24 @@ the Microphone panel ever says "no data", check that first.
 
 1. **Serial at 115200:** `[Clockerator] v3.0.0 booting`, `[SD] mounted: …`,
    `[MIC] I2S receive at 20000.0 Hz frames, audio 10000.0 Hz`.
-2. **SD gate:** SD card panel → green "Logging to the SD card"; press
+2. **SD gate:** Records view → "Saving to the card"; press
    **Speed test**. Recording needs ~20 KB/s; it reports write/read KB/s and the
    slowest single write (the audio ring rides out stalls up to ~0.35 s). If
    it is too slow, options are 160 MHz CPU, a different card, or the
    C3-mini upgrade below.
-3. **Mic gate:** Microphone panel → "Listening", level ~35–45 dB in a quiet
-   room, jumps when you talk/clap. Note the **repeats** figure while there is
-   sound (see §6). Press **Listen** in the Spectrum panel and whistle: the
+3. **Mic gate:** Sound view → "Working well", level ~35–45 dB in a quiet
+   room, jumps when you talk/clap. Note **Repeated frames** (Technical details) while there is
+   sound (see §6). Whistle: in *What it hears* the
    peak should follow your pitch. Optional: set `MIC_SERIAL_PLOT 1` in
    `config.h` for an Arduino Serial Plotter trace.
-4. **Recorder:** Chime events → **Record 10 s test clip**; it plays back in the
+4. **Recorder:** Chimes view → **Record 10 s test**; it plays back in the
    page when done. Check it sounds right (not chipmunked/slowed — that would
    mean the audio rate assumption in §6 is wrong).
 5. **Detection:** let the clock strike. Tune the threshold to ~⅔ of the
-   quietest strike's peak (Live signal / "last chime" figure); it goes to
-   120 dB. Optional: **Learn chime** (next live strike) or **Learn chime from
-   this** (a recording being played) + tone filter. Then **Delete all data**
-   to start the logs clean.
+   quietest strike's peak (the Chimes view says how far below it is); it goes to
+   120 dB. Optional: **Learn from the next strike**, or **Learn this pitch**
+   while a recording plays, + **Only this clock's pitch**. Then **Delete all
+   data** (Device view) to start the logs clean.
 
 ---
 
@@ -199,7 +201,7 @@ I2S DMA, 20 kHz frames, 16-bit slots (32 bit clocks per frame)
 (24-bit), never 64. The mic's converter is clocked by SCK, so at 32 clocks per
 frame it most likely produces a new sample every *other* frame (each value
 sent twice) — an effective 10 kHz, which is exactly what the pair-averaged
-audio ring assumes. The Microphone panel's **repeats** figure measures this:
+audio ring assumes. **Repeated frames** in the Sound view measures this:
 ~50 % = values doubled (expected); ~0 % = every frame is new (then the pair
 average is a mild low-pass; still fine). If audio is garbage or silent with
 correct wiring, 24-bit mode (`i2s_set_bits(24)`, 48 clocks, one 32-bit DMA
@@ -279,7 +281,7 @@ CSV rows are flushed every 30 s; clips are written live (sizes + directory
 entry refreshed every 5 s). The LED is lit while either happens — don't pull
 the card then. Card budget: ~10–40 MB/day of recordings depending on how
 often the clock chimes; a 32 GB card lasts years. A full card shows as a
-recording/write error in the SD panel.
+recording/write error in the Records view.
 
 No card is a normal state, not an error path: detection, events and the live
 page run from RAM, and the CSV queues are bounded (48 strikes, oldest dropped
@@ -346,21 +348,21 @@ Pa × 10000, which capped at 6.55 Pa = 110 dB); `/api/history` values are
 | Route | Method | Purpose |
 |---|---|---|
 | `/` | GET | dashboard |
-| `/api/state?since=<bin>` | GET | level, ambient, threshold, chimes, lastChime, lastPeak, lastHz, rec, evStrikes, events, heap, maxBlock, fw, scope bins |
+| `/api/state?since=<bin>` | GET | level, ambient, threshold, chimes, lastChime, lastPeak, lastHz, rec, evStrikes, events, heap, maxBlock, rssi (dBm), up (seconds since boot), fw, scope bins |
 | `/api/config` | GET/POST | threshold, refractoryMs, riseDb, toneEnabled, toneRatio, tz, micChannel, levelSec, recEnabled, recMaxSec, eventGapSec, tickOn, tickBeat (0.25–2 s), tickDb (3–15); changing a tick setting restarts the search |
-| `/api/ticks?seg=&since=` | GET | Clock panel: `st` (0 off, 1 searching, 2 checking, 3 ticking, 4 stopped), `one`, `tp` (plot parity of the louder beat), `since`, `lockS`, `beat`, `tick`/`tock`/`diff` (ms), `spread`, `lvl` (dB), `rate`+`rateMin`, `r24`+`r24H`, `gain`, `cps`/`loud` (search diagnostics), `miss`, `cal`/`calH`/`calSrc`, `jumps`; plus up to 40 new plot points `pts` (`[parity, ms]` or null) from `from` of `seq` in run `seg` |
-| `/api/ticks/log?months=N` | GET | tick CSV from SD |
+| `/api/ticks?seg=&since=` | GET | Timing view: `st` (0 off, 1 searching, 2 checking, 3 ticking, 4 stopped), `one`, `tp` (plot parity of the louder beat), `since`, `lockS`, `beat`, `tick`/`tock`/`diff` (ms), `spread`, `lvl` (dB), `rate`+`rateMin`, `r24`+`r24H`, `gain`, `cps`/`loud` (search diagnostics), `miss`, `cal`/`calH`/`calSrc`, `jumps`; plus up to 40 new plot points `pts` (`[parity, ms]` or null) from `from` of `seq` in run `seg` |
+| `/api/ticks/log?months=N&tail=B` | GET | tick CSV from SD. On all three logs `months` limits it to the newest N files, `tail` to about the last B bytes (whole rows; 0 or absent: everything) |
 | `/api/mic` | GET | status, advice, channel, loDb/hiDb, levelDb, ambientDb, clip, sps, rate, audioRate, gapMs, lostMs, repeatPct |
 | `/api/spectrum` | GET | sr, n, peakHz, peakDb, levelDb, db[512] (dB SPL per 9.8 Hz bin) |
 | `/api/events` | GET | total, open (in progress), list (since boot, newest first), del (single-event deletes still running on the card), delMsg (the last one's result) |
-| `/api/events/log?months=N` | GET | event CSV from SD |
+| `/api/events/log?months=N&tail=B` | GET | event CSV from SD |
 | `/api/events/delete?t=<sec>&ms=<ms>` | POST | delete one closed event (RAM at once, card in the background); returns `card` (0 = no card, RAM only) or msg |
 | `/api/rec` | GET | recorder status (active, path, seconds, clips, lostMs, errors, maxStallMs) |
 | `/api/rec/test?sec=N` | POST | manual clip (default 10 s) |
 | `/api/rec/list[?d=YYYY-MM-DD]` | GET | recording day folders / that day's clips (unsorted) |
-| `/api/log?months=N` | GET | chime CSV |
+| `/api/log?months=N&tail=B` | GET | chime CSV |
 | `/api/logstat` | GET | why the chime log is empty |
-| `/api/learn/start` | POST | arm "Learn chime" (next strike's pitch, 60 s) |
+| `/api/learn/start` | POST | arm "Learn from the next strike" (next strike's pitch, 60 s) |
 | `/api/learn/clip?f=<wav>` | POST | learn from a recording under `/recordings`: first strike found (first 12.8 ms block within 12 dB of the loudest in the first 3 s), measured like a live one; returns f1, f2, rel2, at (s) or msg |
 | `/api/learn/status` | GET | armed, valid, f1, f2, saved1, saved2, enabled, ratio |
 | `/api/history?n=` | GET | 1 s plot history |
@@ -401,6 +403,13 @@ AP mode: `/`, `/scan`, `/rescan`, `/save`.
   (beat, sensitivity, off) saved and the plot restarting; Clock rate (Excel);
   tick files in Browse files; help tips; phone width (no horizontal scroll,
   no cut-off notes).
+  3.5.0 (the new page): every view at 1280, 820 and 375 px (no horizontal
+  scroll, no control under 40 px high) in light, dark and brass; ticking,
+  stopped, one-sided, no card, no connection and back; play, learn, delete,
+  test clip, threshold save/undo, update password, all three Excel exports,
+  file browser, speed test, Delete all data, Forget the WiFi; requests
+  counted per view. `?tail=` was checked against a Python mirror on 20,000
+  random sets of files.
 - Ticks: the Python model in `tools/ticks/` (see §6) on simulated audio and
   26 h tick-level runs: no false locks with no clock or too-quiet ticks;
   stops found 10 s after the last tick; chimes, lost audio and clicks ridden
@@ -435,7 +444,7 @@ and written once, sector by sector).
   3.4.0 takes ~1.6 KB more static RAM and ~2.7 KB of heap with Ticks on.
 - Ticks (3.4.0): detection on a real clock's ticks (levels, default 6 dB
   margin); the DMA buffer count (`i2s_rx_set_callback`) on hardware — the
-  Clock panel's `jumps` should stay near 0 in normal use; the crystal
+  `jumps` in `/api/ticks` should stay near 0 in normal use; the crystal
   calibration against real SNTP syncs.
 
 ---
@@ -463,7 +472,7 @@ and written once, sector by sector).
 
 ## 11. Known open items
 
-- No update password by default (set one in the Device panel). The other
+- No update password by default (set one in the Device view). The other
   POST routes (Delete all data, delete event, config, Reset WiFi) take no
   `X-Clockerator` check yet, so another web page open in a browser on the
   LAN could send them. The setup network `Clockerator-Setup` is open.
@@ -484,10 +493,16 @@ and written once, sector by sector).
   run, so "Over the day" and "gained" start over (it doesn't yet re-join the
   old run when the beat count can be resolved). The beat setting must match
   the clock (ticks are only looked for near it). Another ticking clock in the
-  room can be followed instead. The dashboard is now ~101 KB (32 KB
-  gzipped) and the Clock panel polls `/api/ticks` once a second.
+  room can be followed instead.
+- The dashboard is ~112 KB, sent uncompressed (38 KB gzipped). Each view
+  polls only what it shows: per 10 s about 50 requests on Overview and
+  Chimes (the live plot), 70 on Sound while it listens, 10–25 on the others.
+- The setup page (AP mode) still has the brass look from before 3.5.0. It
+  also puts network names into the page as HTML (`render()` in SETUP_PAGE),
+  so a hostile network name nearby could run a script there: use
+  `textContent`.
 - The device deletes nothing on its own: the card only shrinks via **Delete
-  all data** (everything at once) or ✕ on one event (3.3.0). No age-based
+  all data** (everything at once) or by deleting one chime (3.3.0). No age-based
   cleanup.
 - **Upgrade path** if bit-banged SD proves too slow: a LOLIN C3 mini
   (ESP32-C3) fits D1-mini shields and can put I2S (with 64 clocks) and
