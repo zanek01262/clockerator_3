@@ -14,8 +14,9 @@ INMP441 digital microphone and a microSD card listens to the clock. It does the 
 ![Wiring diagram](Clockerator/wiring_diagram.svg)
 
 > **Status:** chime monitoring has run on the real board since 3.0.0. The
-> tick timing (3.4.0) and the new dashboard (3.5.0) were tested on simulated
-> data but have **not yet run on the real board**. Follow the [bring-up checklist](#first-power-up-checklist)
+> tick timing (3.4.0), the new dashboard (3.5.0) and the new setup page
+> (3.6.0) were tested on simulated data but have **not yet run on the real
+> board**. Follow the [bring-up checklist](#first-power-up-checklist)
 > the first time.
 
 ---
@@ -291,7 +292,9 @@ needed.
 5. **WiFi setup:** on first boot the board makes an open network called
    **`Clockerator-Setup`**. Join it, open **http://192.168.4.1**, pick your
    network and enter the password. (iPhone: turn off cellular data while doing
-   this.) It reboots and joins your WiFi.
+   this.) It reboots and joins your WiFi. Only 2.4 GHz networks work; for one
+   that hides its name, choose *Hidden network…*. If joining fails,
+   `Clockerator-Setup` comes back and its page says why.
 6. **Dashboard:** **http://clockerator.local**, or the IP address printed on the
    serial monitor at 115200 baud.
 
@@ -461,6 +464,7 @@ meanwhile and written once the card is found.
 | Timing stays on **Listening for ticks** | wrong beat set, or ticks too quiet | Set **Beat** to your clock's. The page shows how many sounds it hears and the loudest: lower **Sensitivity**, or move the mic closer to the movement. |
 | Timing: **Beat difference "?"** | only one of tick and tock is heard | The rate still works. Move the mic for the beat. |
 | Rate jumps around | a noisy room, or the pendulum was just touched | Watch **Over the day**; give it a few minutes after touching the clock. |
+| `Clockerator-Setup` comes back after setup, or later | the board couldn't join your WiFi | Join it again: the setup page says whether the password was wrong or the network wasn't found. After a power cut, just leave it: it tries again every minute while nobody is connected to `Clockerator-Setup`. |
 | `clockerator.local` doesn't open | mDNS not supported (some Android phones) | Use the IP address from the serial monitor or your router. |
 | The page looks frozen after a firmware update | cached old page | Hard-refresh (Ctrl+Shift+R). |
 

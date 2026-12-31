@@ -107,7 +107,10 @@ the Sound view ever says "No data", check that first.
 ### Setup flow
 1. No saved WiFi → SoftAP **`Clockerator-Setup`** (open), setup page at
    **http://192.168.4.1** (iPhone: turn Cellular Data off while on it).
-2. Pick the network, enter the password → saved, reboots, joins.
+2. Pick the network, enter the password → saved, reboots, joins. If the join
+   fails it is back in setup mode, and the page says why (3.6.0): "wrong
+   password" and "not found" come from `WiFi.status()`, noted while joining
+   (`noteJoinStatus()`).
 3. Dashboard at **http://clockerator.local** (or the IP in the serial log).
 4. WiFi settings from an earlier GrandfatherClock firmware carry over
    (same `/config.json`); an analog-era threshold is replaced by the default.
@@ -376,7 +379,9 @@ Pa × 10000, which capped at 6.55 Pa = 110 dB); `/api/history` values are
 | `/api/updpass` | POST | `old`, `new` (body; `new` = "" removes): firmware-update password. Needs the `X-Clockerator` header and, once one is set, the current password. Returns `set`, `ide` (0 = IDE uploads switch at the next restart). `/api/config` GET shows only `updPass`: 0/1 |
 | `/update` | GET/POST | browser firmware upload |
 
-AP mode: `/`, `/scan`, `/rescan`, `/save`.
+AP mode: `/`, `/scan` (cached list: ssid, rssi, lock), `/rescan`, `/save`
+(POST `ssid`, `pass`), `/joinfail` (`ssid` = the saved network that couldn't be
+joined, "" on first setup; `why` = "pass", "gone" or "" = not known).
 
 ---
 
@@ -410,6 +415,12 @@ AP mode: `/`, `/scan`, `/rescan`, `/save`.
   file browser, speed test, Delete all data, Forget the WiFi; requests
   counted per view. `?tail=` was checked against a Python mirror on 20,000
   random sets of files.
+  3.6.0 (setup page), against a mock that escapes names the way the firmware
+  does: names holding HTML, quotes, backslashes, control characters and
+  emoji are shown as text and saved unchanged; phone dropped for 4 s during
+  a rescan; choice and typed password kept; refused save; hidden and open
+  networks; all three reasons for a failed join; 320 to 1280 px, light and
+  dark.
 - Ticks: the Python model in `tools/ticks/` (see §6) on simulated audio and
   26 h tick-level runs: no false locks with no clock or too-quiet ticks;
   stops found 10 s after the last tick; chimes, lost audio and clicks ridden
@@ -437,6 +448,8 @@ long rewriting a large month of strikes takes is unknown (each file is read
 and written once, sector by sector).
 
 **Not verified — needs the real board:**
+- 3.6.0: whether the chip reports a wrong password as such within the 15 s
+  join (else the page shows its general text), and joining a hidden network.
 - I2S framing with 32 clocks/frame (§6), channel auto-pick, the repeats figure.
 - Bit-banged SD throughput and stall lengths on the actual card.
 - Detector thresholds/rise on real strikes; pitch on a real gong/rod.
@@ -459,6 +472,8 @@ and written once, sector by sector).
    must not block rendering: the Google Fonts stylesheet loads with
    `media="print" onload="this.media='all'"` (3.3.1), because with the
    internet down a plain stylesheet link held the page blank until it timed out.
+   Network names on the setup page are untrusted text (anyone nearby picks
+   one): `textContent`, never `innerHTML`, and `addJsonText()` in the JSON.
 6. **Anything that blocks loop() > ~20 ms loses audio** — service the mic.
 7. **String concat in hot paths fragments the heap.**
 8. **A cached page looks like a frozen device** — hard-refresh after flashing.
@@ -497,10 +512,6 @@ and written once, sector by sector).
 - The dashboard is ~112 KB, sent uncompressed (38 KB gzipped). Each view
   polls only what it shows: per 10 s about 50 requests on Overview and
   Chimes (the live plot), 70 on Sound while it listens, 10–25 on the others.
-- The setup page (AP mode) still has the brass look from before 3.5.0. It
-  also puts network names into the page as HTML (`render()` in SETUP_PAGE),
-  so a hostile network name nearby could run a script there: use
-  `textContent`.
 - The device deletes nothing on its own: the card only shrinks via **Delete
   all data** (everything at once) or by deleting one chime (3.3.0). No age-based
   cleanup.

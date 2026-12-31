@@ -81,8 +81,11 @@
 //         Records, Device) with a clock dial, the last 24 hours of chimes,
 //         light, dark and brass colours, and a phone layout; each view
 //         polls only what it shows; WiFi signal and running time reported
+//   3.6.0 New setup page in the dashboard's look: says why joining failed,
+//         takes hidden networks; a network name can no longer run code on
+//         it (security fix) or break the list
 #define PRODUCT_NAME "Clockerator"
-#define FW_VERSION   "3.5.0"
+#define FW_VERSION   "3.6.0"
 
 // ---------- SoftAP provisioning ----------
 #define AP_SSID  "Clockerator-Setup"

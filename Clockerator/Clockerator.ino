@@ -70,6 +70,7 @@ DNSServer        dnsServer;
 // Runtime mode: are we provisioning (AP) or running (STA)?
 bool   apMode          = false;
 String scanResultsJson = "[]";   // cached network scan for the splash UI
+const char* joinWhy    = "";     // why the last join failed: "pass", "gone", "" = not known
 
 // The password Arduino IDE network uploads currently need ("" = none).
 // ArduinoOTA only accepts a password while it has none, so a changed or
@@ -142,17 +143,28 @@ static void handleRoot() {
 }
 
 // ---- AP / provisioning routes ---------------------------------------
+// Network names can hold any byte. A raw control character is not valid JSON
+// and would cost the setup page the whole list, so those become \u00XX.
+static void addJsonText(String& j, const String& s) {
+  for (size_t k = 0; k < s.length(); k++) {
+    char c = s[k];
+    if ((uint8_t)c < 0x20) {
+      char u[8];
+      snprintf(u, sizeof(u), "\\u%04x", (unsigned)(uint8_t)c);
+      j += u;
+      continue;
+    }
+    if (c == '"' || c == '\\') j += '\\';
+    j += c;
+  }
+}
+
 static void buildScanJson(int n) {
   String j = "[";
   for (int i = 0; i < n; i++) {
     if (i) j += ',';
     j += "{\"ssid\":\"";
-    String s = WiFi.SSID(i);
-    for (size_t k = 0; k < s.length(); k++) {
-      char c = s[k];
-      if (c == '"' || c == '\\') j += '\\';
-      j += c;
-    }
+    addJsonText(j, WiFi.SSID(i));
     j += "\",\"rssi\":" + String(WiFi.RSSI(i)) +
          ",\"lock\":" + String(WiFi.encryptionType(i) == ENC_TYPE_NONE ? 0 : 1) +
          "}";
@@ -177,6 +189,24 @@ static void handleRescan() {
 }
 
 static void rescanNetworks() { buildScanJson(WiFi.scanNetworks()); }
+
+// Setup mode with a saved network means joining it failed; the page says why.
+static void handleJoinFail() {
+  String j = "{\"ssid\":\"";
+  addJsonText(j, settings.wifiSsid);
+  j += "\",\"why\":\"";
+  j += joinWhy;
+  j += "\"}";
+  server.send(200, "application/json", j);
+}
+
+// The chip falls back to plain "disconnected" between its own retries, so the
+// reason is picked up whenever it shows while joining.
+static void noteJoinStatus() {
+  wl_status_t s = WiFi.status();
+  if (s == WL_WRONG_PASSWORD)     joinWhy = "pass";
+  else if (s == WL_NO_SSID_AVAIL) joinWhy = "gone";
+}
 
 static void handleSave() {
   if (!server.hasArg("ssid")) { server.send(400, "text/plain", "missing ssid"); return; }
@@ -839,6 +869,7 @@ static void startAPMode() {
   server.on("/scan",    handleScan);
   server.on("/rescan",  handleRescan);
   server.on("/save",    HTTP_POST, handleSave);
+  server.on("/joinfail", handleJoinFail);
   server.onNotFound(handleNotFound);
   server.begin();
 
@@ -859,6 +890,7 @@ static void apRetrySavedNetwork() {
   if (settings.wifiSsid.length() == 0 || g_rebootAt) return;
   uint8_t clients = WiFi.softAPgetStationNum();
   if (trying) {
+    noteJoinStatus();
     if (WiFi.status() == WL_CONNECTED) {
       Serial.println(F("[AP] saved network is back -> rebooting into normal mode"));
       g_rebootAt = millis() + 500;
@@ -894,6 +926,7 @@ static bool startSTAMode() {
   while (WiFi.status() != WL_CONNECTED &&
          millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
     ledWrite(((millis() - start) / 125) & 1);    // fast blink while joining
+    noteJoinStatus();
     delay(50);
   }
   ledWrite(false);

@@ -2,9 +2,11 @@
    webpages.h  —  PROGMEM HTML for the setup splash and live dashboard
    ---------------------------------------------------------------------
    Two pages:
-     SETUP_PAGE  — served in AP mode. Scans networks (/scan), lets the
-                   user pick one + enter a password, POSTs to /save.
-                   No external resources: setup clients have no internet.
+     SETUP_PAGE  — served in AP mode. Lists networks (/scan, /rescan),
+                   takes a password, POSTs to /save; /joinfail says why
+                   the last join failed. No external resources: setup
+                   clients have no internet. Network names are untrusted
+                   (anyone nearby picks one): textContent only.
      DASH_PAGE   — served in STA mode. Six views, chosen by the address
                    (#overview, #chimes, #timing, #sound, #records,
                    #device): one <section class="view" data-v="..."> each.
@@ -31,138 +33,245 @@
 // ----------------------------------------------------------------------
 static const char SETUP_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Clockerator &mdash; Setup</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13.5' fill='%23231b15' stroke='%23c9a227' stroke-width='3'/%3E%3Cpath d='M16 8.5V16l5 3.5' stroke='%23f2e8d9' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<meta name="theme-color" content="#191310">
+<title>Clockerator setup</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%232742ad'/%3E%3Cpath d='M16 8v8l5 4' stroke='%23fff' stroke-width='2.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
-  /* Brass & Walnut, self-contained. NO external fonts: AP-mode clients
-     have no internet and a render-blocking font fetch hangs the page. */
-  :root{
-    --bg:#191310; --panel:#231b15; --panel2:#2d231a; --line:#3f3125;
-    --ink:#f2e8d9; --dim:#b9a691; --faint:#8b7860;
-    --accent:#c9a227; --accent-dim:#7d6418; --accent-soft:rgba(201,162,39,.13);
-    --good:#8ba645; --bad:#c1543c;
-    color-scheme:dark;
-    --display:Georgia,'Times New Roman',serif;
-    --body:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;min-height:100%}
-  body{background:var(--bg); color:var(--ink); min-height:100vh;
-    font-family:var(--body); display:flex; align-items:center;
-    justify-content:center; padding:20px; -webkit-font-smoothing:antialiased}
-  .panel{width:100%; max-width:420px; background:var(--panel);
-    background-image:linear-gradient(180deg,rgba(255,255,255,.025),transparent 60%);
-    border:1px solid var(--line); border-radius:12px; padding:28px 26px 30px;
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
-  .brand{display:flex; align-items:center; gap:10px; margin-bottom:4px}
-  .brand::before{content:""; width:9px; height:9px; border-radius:50%;
-    background:var(--accent); box-shadow:0 0 0 4px var(--accent-soft)}
-  h1{font-family:var(--display); font-size:23px; font-weight:700; margin:0;
-    letter-spacing:.01em}
-  .sub{color:var(--faint); font-size:13px; margin:4px 0 22px}
-  label{display:block; font-family:var(--display); font-size:13px; font-weight:700;
-    letter-spacing:.09em; text-transform:uppercase; color:var(--accent); margin:18px 0 8px}
-  .net{border:1px solid var(--line); border-radius:9px; max-height:210px;
-    overflow:auto; background:var(--panel2)}
-  .net button{display:flex; width:100%; align-items:center; gap:10px;
-    background:none; border:0; border-bottom:1px solid var(--line);
-    color:var(--ink); font-family:inherit; font-size:14.5px; padding:13px 14px;
-    cursor:pointer; text-align:left; transition:background .12s}
-  .net button:last-child{border-bottom:0}
-  .net button:hover,.net button.sel{background:var(--accent-soft); color:var(--accent)}
-  .net .ss{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500}
-  .net .meta{font-size:12px; color:var(--faint)}
-  input[type=password],input[type=text]{width:100%; background:var(--panel2);
-    border:1px solid var(--line); border-radius:9px; color:var(--ink);
-    font-family:inherit; font-size:15px; padding:13px 14px; outline:none;
-    transition:border-color .15s}
-  input:focus{border-color:var(--accent)}
-  .row{display:flex; gap:10px; align-items:center; margin-top:10px}
-  .ghost{color:var(--dim); font-size:13px; background:none; border:0; cursor:pointer;
-    font-family:var(--body); font-weight:500; padding:0}
-  .ghost:hover{color:var(--accent)}
-  label .ghost{display:inline; margin-left:8px; text-transform:none;
-    letter-spacing:0; font-size:12px; font-family:var(--body); font-weight:500}
-  button.go{margin-top:24px; width:100%; padding:14px; border-radius:9px; border:0;
-    background:var(--accent); color:#2a2008; font-family:var(--display);
-    font-weight:700; font-size:16px; letter-spacing:.06em; text-transform:uppercase;
-    cursor:pointer; transition:background .15s}
-  button.go:hover{background:#dcb433}
-  button.go:disabled{opacity:.4; cursor:not-allowed}
-  .status{margin-top:16px; font-size:13.5px; min-height:18px; line-height:1.5}
-  .status.ok{color:var(--good)} .status.err{color:#e08a7a}
+/* Same colours as the dashboard. No web fonts: a phone on the setup network
+   has no internet, and waiting for a font would keep the page blank. */
+:root{color-scheme:light;
+  --bg:#f1f1ef; --panel:#ffffff; --sunk:#f6f6f4; --ink:#141829; --dim:#50566b; --line:#dcdcd8;
+  --steel:#2742ad; --on:#ffffff; --wash:#e8ecfa; --hero:#1a2a70; --hero2:#26388c; --bad:#b8241b;
+  --dial:#fdfdfb; --mark:#171b2c; --hand:#24399b; --bezel:#c9cde0}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;
+  --bg:#0e1120; --panel:#171b2f; --sunk:#10142a; --ink:#eef0f8; --dim:#a9afc8; --line:#2b3150;
+  --steel:#9db1ff; --on:#0e1433; --wash:#222a50; --hero:#1b2867; --hero2:#293a86; --bad:#ff8a7e;
+  --dial:#f1f2f4; --bezel:#56639f}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+h1,h2,p,ol{margin:0;padding:0}
+button,input{font:inherit;color:inherit;touch-action:manipulation}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+:focus-visible{outline:3px solid var(--steel);outline-offset:2px;border-radius:6px}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:20px;align-items:start;max-width:980px;margin:0 auto;padding:clamp(16px,6vh,56px) 24px 48px}
+.hero{display:grid;gap:24px;justify-items:center;padding:32px;border-radius:18px;background:radial-gradient(circle at 0 0,var(--hero2),transparent 60%),var(--hero);color:#fff}
+.hero div{width:100%}
+h1{font-size:28px;line-height:1.15;font-weight:650;letter-spacing:-.01em;text-wrap:balance;overflow-wrap:anywhere}
+.hero p{margin-top:10px;color:#ffffffde}.hero b{font-weight:600;color:#fff}
+#dial{display:block;width:min(100%,250px);height:auto}
+#dial text{font:700 33px Georgia,'Times New Roman',serif;fill:var(--mark);text-anchor:middle}
+.off{opacity:.15}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px}
+.hd{display:flex;align-items:center;gap:14px;margin-bottom:10px}
+h2{font-size:20px;line-height:1.2;font-weight:650;margin-right:auto}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:9px;border:1px solid var(--line);background:var(--panel);font-weight:500;cursor:pointer;white-space:nowrap;transition:background .18s,color .18s,border-color .18s}
+.btn:hover{background:var(--wash);color:var(--steel);border-color:var(--steel)}
+.hd .btn{flex:none}
+.btn:disabled{opacity:.55;pointer-events:none}
+.go{width:100%;min-height:48px;margin-top:14px;background:var(--steel);border-color:var(--steel);color:var(--on)}.go:hover{background:var(--steel);color:var(--on);filter:brightness(1.1)}
+.note{color:var(--dim);font-size:14px;margin-top:14px}
+.st{display:flex;gap:10px;font-weight:500;color:var(--bad)}.st svg{margin-top:2px}
+#fail{padding:12px 14px;margin-bottom:18px;border:1px solid currentColor;border-radius:10px}
+#fail span span{display:block;font-weight:400;color:var(--ink);font-size:15px}
+#err{margin-top:12px}#say{margin:4px 0 14px}
+
+/* one network; the picked one holds the password box */
+.net{border-top:1px solid var(--line)}
+.net label{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 0;cursor:pointer}
+.net input[type=radio]{width:20px;height:20px;margin:0;accent-color:var(--steel);flex:none}
+.nm{font-weight:500;margin-right:auto;overflow-wrap:anywhere;padding:6px 0}
+.sig{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:14px;flex:none}
+.sig svg.i{width:18px;height:18px}
+.bars{width:20px;height:16px;fill:var(--steel)}.bars .no{fill:var(--line)}
+.net.on{background:var(--wash);margin:0 -12px;padding:0 12px;border-radius:10px;border-color:transparent}
+.net.on+.net{border-color:transparent}.on .bars .no{opacity:.6}
+#box{padding:4px 0 16px}
+#box label{display:block;min-height:0;padding:0;font-weight:500;font-size:15px;margin:8px 0 6px}
+.in{display:flex;gap:8px}
+.in input{flex:1;min-height:48px;border-radius:9px;border:1px solid var(--dim);background:var(--panel);padding:0 12px}
+.in .btn{min-height:48px;width:48px;padding:0;flex:none}
+.in .btn[aria-pressed=true]{background:var(--steel);border-color:var(--steel);color:var(--on)}
+#more{width:100%;margin:10px 0 4px}
+
+/* what to do next */
+ol{list-style:none;counter-reset:n}
+li{counter-increment:n;display:grid;grid-template-columns:34px minmax(0,1fr);gap:0 12px;padding:14px 0;border-top:1px solid var(--line)}
+li:first-child{border:0;padding-top:4px}
+li::before{content:counter(n);width:32px;height:32px;border-radius:50%;background:var(--wash);color:var(--steel);display:grid;place-items:center;font-weight:650;grid-row:1/3}
+li b{font-weight:600;overflow-wrap:anywhere;padding-top:4px}li span{grid-column:2;color:var(--dim);font-size:15px}
+li a{color:var(--steel);text-underline-offset:3px}
+
+@media(max-width:760px){
+  main{grid-template-columns:minmax(0,1fr);gap:14px;padding:14px 14px 40px}
+  .hero{grid-template-columns:96px minmax(0,1fr);gap:16px;align-items:center;padding:16px}
+  h1{font-size:23px}.hero p{font-size:15px;line-height:1.4;margin-top:6px}
+  .card{padding:16px}.hd{gap:10px}h2{font-size:18px}.hd .btn{padding:0 12px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head>
 <body>
-  <div class="panel">
-    <div class="brand"><h1>Clockerator</h1></div>
-    <div class="sub">Connect your device to Wi-Fi</div>
-
-    <label>Network <button class="ghost" id="rescan" type="button">Rescan</button></label>
-    <div class="net" id="nets"><button type="button" disabled>Scanning&hellip;</button></div>
-
-    <label>Password</label>
-    <input type="password" id="pass" placeholder="Wi-Fi password" autocomplete="off">
-    <div class="row"><button class="ghost" id="showpw" type="button">Show password</button></div>
-
-    <button class="go" id="save" type="button" disabled>Connect</button>
-    <div class="status" id="st"></div>
-  </div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="again" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 6M20 5v6h-6"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></symbol>
+<symbol id="eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="alert" viewBox="0 0 24 24"><path d="M12 4L2.5 20h19zM12 10v4.5M12 17.2v.1"/></symbol>
+</defs></svg>
+<main>
+  <header class="hero">
+    <svg id="dial" viewBox="0 0 400 400" aria-hidden="true"></svg>
+    <div><h1 id="h">Connect the Clockerator to your WiFi</h1>
+    <p id="p">It gets the time from the internet. Afterwards, open <b>clockerator.local</b> on any device on the same WiFi.</p></div>
+  </header>
+  <section class="card" id="pick">
+    <p class="st" id="fail" hidden><svg class="i" aria-hidden="true"><use href="#alert"/></svg><span></span></p>
+    <div class="hd"><h2 id="lb">Choose a network</h2><button class="btn" id="scan" type="button"><svg class="i" aria-hidden="true"><use href="#again"/></svg><span>Scan again</span></button></div>
+    <form id="f" novalidate>
+      <p class="note" id="say" role="status">Looking for networks&hellip;</p>
+      <div id="nets" role="radiogroup" aria-labelledby="lb"></div>
+      <div id="park" hidden><div id="box">
+        <div id="nameBox"><label for="name">Network name</label><div class="in"><input id="name" type="text" maxlength="32" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></div></div>
+        <div id="passBox"><label for="pass" id="passL">Password</label><div class="in"><input id="pass" type="password" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+          <button class="btn" id="show" type="button" aria-pressed="false" aria-label="Show the password" title="Show the password"><svg class="i" aria-hidden="true"><use href="#eye"/></svg></button></div></div>
+        <p class="st" id="err" role="alert" hidden><svg class="i" aria-hidden="true"><use href="#alert"/></svg><span></span></p>
+        <button class="btn go" id="go">Connect</button>
+      </div></div>
+    </form>
+    <p class="note">Not in the list? The Clockerator can only use 2.4 GHz networks. If yours is one, move closer to the router and scan again.</p>
+  </section>
+  <section class="card" id="done" hidden>
+    <div class="hd"><h2 tabindex="-1" id="dh">What to do now</h2></div>
+    <ol>
+      <li><b id="d1"></b><span>The setup network is gone now. Many phones switch back by themselves.</span></li>
+      <li><b>Open <a href="http://clockerator.local">clockerator.local</a></b><span>Give it half a minute first. If the address doesn&rsquo;t open, look for the Clockerator in your router&rsquo;s list of devices and use its IP address.</span></li>
+      <li><b>No dashboard?</b><span>If Clockerator-Setup is back in your WiFi list, it couldn&rsquo;t join. Connect to it again and this page tells you why.</span></li>
+    </ol>
+  </section>
+</main>
 <script>
-  let chosen = null;
-  const netsEl = document.getElementById('nets');
-  const saveBtn = document.getElementById('save');
-  const st = document.getElementById('st');
+{
+const $=id=>document.getElementById(id), OTHER={other:1}, FEW=8;
+let list=[], pick=null, all=false, tap=false;
 
-  function bars(rssi){
-    if(rssi>=-55) return '▂▄▆█';
-    if(rssi>=-65) return '▂▄▆_';
-    if(rssi>=-75) return '▂▄__';
-    return '▂___';
+// Network names come from the radio, so anyone nearby can choose one. They are
+// only ever written as text, never as HTML.
+function row(n){
+  const d=document.createElement('div');d.className='net';
+  const g=n.rssi>-60?3:n.rssi>-72?2:1;
+  d.innerHTML='<label><input type="radio" name="n"><span class="nm"></span>'+(n.other?'':
+    '<span class="sig">'+(n.lock?'<svg class="i" role="img" aria-label="needs a password"><use href="#lock"/></svg>':'')+
+    '<svg class="bars" viewBox="0 0 20 16" role="img" aria-label="'+['','weak','fair','good'][g]+' signal">'+
+    [1,2,3].map(i=>'<rect x="'+(i*7-7)+'" y="'+(16-i*5)+'" width="5" height="'+i*5+'" rx="1"'+(i>g?' class="no"':'')+'/>').join('')+'</svg></span>')+'</label>';
+  d.querySelector('.nm').textContent=n.other?'Hidden network\u2026':n.ssid;
+  d.querySelector('input').onchange=()=>choose(n,d);
+  d.n=n;
+  return d;
+}
+function place(d){
+  const o=$('nets').querySelector('.on');if(o)o.classList.remove('on');
+  d.classList.add('on');d.append($('box'));
+  $('nameBox').hidden=!pick.other;$('passL').textContent=pick.other?'Password (leave empty if it has none)':'Password';$('passBox').hidden=!pick.other&&!pick.lock;
+}
+function choose(n,d){
+  pick=n;$('pass').value='';oops('');place(d);
+  // Straight to typing after a tap; the arrow keys keep moving through the list.
+  if(tap&&(n.other||n.lock))$(n.other?'name':'pass').focus();
+}
+function draw(){
+  const typing=$('box').contains(document.activeElement)&&document.activeElement;
+  $('park').append($('box'));
+  // A house with several access points shows once, with its best signal.
+  const seen=new Set(),l=list.filter(n=>n.ssid).sort((a,b)=>b.rssi-a.rssi).filter(n=>!seen.has(n.ssid)&&seen.add(n.ssid));
+  if(pick&&!pick.other&&!seen.has(pick.ssid))pick=null;
+  const cut=!all&&l.length>FEW+1&&!(pick&&l.findIndex(n=>n.ssid===pick.ssid)>=FEW);
+  $('nets').replaceChildren(...(cut?l.slice(0,FEW):l).map(row));
+  if(cut){
+    const b=document.createElement('button');b.type='button';b.className='btn';b.id='more';
+    b.textContent='Show '+(l.length-FEW)+' more';b.onclick=()=>{all=true;draw();$('nets').children[FEW].querySelector('input').focus();};
+    $('nets').append(b);
   }
-  function render(list){
-    netsEl.innerHTML='';
-    if(!list.length){ netsEl.innerHTML='<button type="button" disabled>no networks found</button>'; return; }
-    list.sort((a,b)=>b.rssi-a.rssi);
-    list.forEach(n=>{
-      const b=document.createElement('button'); b.type='button';
-      b.innerHTML='<span class="ss">'+n.ssid+'</span>'+
-                  '<span class="meta">'+(n.lock?'🔒 ':'')+bars(n.rssi)+'</span>';
-      b.onclick=()=>{ chosen=n.ssid;
-        [...netsEl.children].forEach(c=>c.classList.remove('sel'));
-        b.classList.add('sel'); saveBtn.disabled=false; };
-      netsEl.appendChild(b);
-    });
+  $('nets').append(row(OTHER));
+  // A new scan keeps the choice, what was typed and the place in the text.
+  const d=pick&&[...$('nets').children].find(e=>e.n&&(e.n===pick||!pick.other&&e.n.ssid===pick.ssid));
+  if(d){pick=d.n;d.querySelector('input').checked=true;place(d);if(typing)typing.focus();}
+  say(l.length?'':'No networks found. Move the Clockerator closer to your router, then scan again.');
+}
+function say(t){$('say').textContent=t;$('say').hidden=!t;}
+function oops(t){$('err').hidden=!t;$('err').lastElementChild.textContent=t;}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+
+async function load(tries){
+  for(;;){
+    try{list=await (await fetch('/scan')).json();draw();return;}
+    catch(e){if(--tries<1)break;await wait(1500);}      // a scan can drop the phone for a moment
   }
-  function scan(){
-    netsEl.innerHTML='<button type="button" disabled>scanning…</button>';
-    fetch('/scan').then(r=>r.json()).then(render)
-      .catch(()=>netsEl.innerHTML='<button type="button" disabled>scan failed</button>');
-  }
-  document.getElementById('rescan').onclick=function(){
-    netsEl.innerHTML='<button type="button" disabled>scanning\u2026</button>';
-    fetch('/rescan').catch(()=>{});
-    setTimeout(scan,3000);   // async scan finishes well within 3s
-  };
-  document.getElementById('showpw').onclick=function(){
-    const p=document.getElementById('pass');
-    const show=p.type==='password'; p.type=show?'text':'password';
-    this.textContent=show?'hide password':'show password';
-  };
-  saveBtn.onclick=function(){
-    if(!chosen) return;
-    saveBtn.disabled=true; st.className='status'; st.textContent='saving…';
-    const body='ssid='+encodeURIComponent(chosen)+
-               '&pass='+encodeURIComponent(document.getElementById('pass').value);
-    fetch('/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body})
-      .then(r=>r.json()).then(j=>{
-        if(j.ok){ st.className='status ok';
-          st.textContent='Saved. Device is rebooting and joining '+chosen+'. You can close this page.'; }
-        else { st.className='status err'; st.textContent='Save failed: '+(j.err||'unknown'); saveBtn.disabled=false; }
-      }).catch(()=>{ st.className='status ok';
-        st.textContent='Device rebooting… (connection dropped, which is expected)'; });
-  };
-  scan();
+  say('No answer from the Clockerator. Check that you are still on its Clockerator-Setup network, then scan again.');
+}
+$('scan').onclick=async function(){
+  const t=this.lastElementChild;this.disabled=true;t.textContent='Scanning\u2026';
+  fetch('/rescan').catch(()=>{});
+  await wait(3000);await load(4);
+  this.disabled=false;t.textContent='Scan again';
+};
+$('nets').onpointerdown=()=>{tap=true;};
+addEventListener('keydown',()=>{tap=false;});
+$('show').onclick=function(){
+  const on=$('pass').type==='password';$('pass').type=on?'text':'password';
+  this.setAttribute('aria-pressed',on);
+};
+$('pass').oninput=$('name').oninput=()=>oops('');
+
+$('f').onsubmit=async e=>{
+  e.preventDefault();if(!pick)return;
+  const ssid=pick.other?$('name').value:pick.ssid, pass=pick.other||pick.lock?$('pass').value:'';
+  const bad=(t,id)=>{oops(t);if(id)$(id).focus();};
+  if(!ssid)return bad('Type the network\u2019s name.','name');
+  if(!pass&&pick.lock)return bad('Type the password for this network.','pass');
+  if(pass&&pass.length<8)return bad('WiFi passwords have at least 8 characters.','pass');
+  const b=$('go');b.disabled=true;b.textContent='Saving\u2026';oops('');
+  try{
+    const j=await (await fetch('/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:'ssid='+encodeURIComponent(ssid)+'&pass='+encodeURIComponent(pass)})).json();
+    if(j.ok)return done(ssid);
+    bad('The Clockerator could not save this. Try again.');
+  }catch(x){bad('No answer. Check that you are still on the Clockerator-Setup network. If it is gone, the Clockerator is already connecting.');}
+  b.disabled=false;b.textContent='Connect';
+};
+function done(ssid){
+  $('pick').hidden=true;$('done').hidden=false;
+  $('h').textContent='Connecting to '+ssid;
+  $('p').textContent='The Clockerator has saved this network and is restarting.';
+  $('d1').textContent='Put this device back on '+ssid;
+  hands(new Date());scrollTo(0,0);$('dh').focus({preventScroll:true});
+}
+
+// Why the last try to join failed, if that is why this page is showing.
+fetch('/joinfail').then(r=>r.json()).then(j=>{
+  if(!j.ssid)return;
+  const s=$('fail').lastElementChild,x=document.createElement('span');
+  s.textContent='Couldn\u2019t join '+j.ssid;
+  x.textContent=j.why==='pass'?'The password didn\u2019t work. Choose the network and type it again.':
+    j.why==='gone'?'The network wasn\u2019t found. Is the router on? The Clockerator tries again by itself once you leave this page and its network.':
+    'Check the password and that the router is on. The Clockerator tries again by itself once you leave this page and its network.';
+  s.append(x);$('fail').hidden=false;
+}).catch(()=>{});
+
+// ---- the dial: faint hands until the clock is on its way to knowing the time ----
+{
+  let s='<circle cx="200" cy="200" r="197" fill="var(--bezel)"/><circle cx="200" cy="200" r="187" fill="var(--dial)"/><g stroke="var(--mark)">';
+  for(let i=0;i<60;i++)s+='<path d="M200 17V'+(i%5?24:29)+'" stroke-width="'+(i%5?1.4:4)+'" transform="rotate('+i*6+' 200 200)"/>';
+  s+='</g><g fill="none" stroke="var(--mark)"><circle cx="200" cy="200" r="164"/><circle cx="200" cy="200" r="118"/></g>';
+  ['XII','I','II','III','IIII','V','VI','VII','VIII','IX','X','XI'].forEach((n,i)=>s+='<text x="200" y="72" transform="rotate('+i*30+' 200 200)">'+n+'</text>');
+  $('dial').innerHTML=s+'<g id="hands" class="off" fill="var(--hand)"><path id="hH" d="M196 206l1.5-62c-13-8-10-24 2.5-40 12.5 16 15.5 32 2.5 40l1.5 62z"/>'+
+    '<path id="hM" stroke="var(--hand)" d="M197 212l1-92c-6-5-6-13 2-24 8 11 8 19 2 24l1 92zM199 100l1-62 1 62z"/></g><circle cx="200" cy="200" r="7.5" fill="var(--bezel)" stroke="var(--mark)"/>';
+}
+function hands(d){
+  const m=d?d.getMinutes():10,h=d?d.getHours()%12+m/60:10+m/60;
+  $('hM').setAttribute('transform','rotate('+m*6+' 200 200)');$('hH').setAttribute('transform','rotate('+h*30+' 200 200)');
+  $('hands').classList.toggle('off',!d);
+}
+hands();load(3);
+}
 </script>
 </body></html>
 )HTML";
